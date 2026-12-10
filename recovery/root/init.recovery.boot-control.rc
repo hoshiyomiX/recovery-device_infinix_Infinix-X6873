@@ -1,0 +1,12 @@
+# Imported once from init.recovery.mt6897.rc, outside init auto-load directories.
+# SP02 AIDL executable is extracted from the PLATFORM ramdisk.
+service vendor.boot-default /system/bin/hw/android.hardware.boot-service.mtk_recovery
+    class hal
+    interface aidl android.hardware.boot.IBootControl/default
+    user root
+    group root
+    disabled
+    seclabel u:r:recovery:s0
+
+on property:servicemanager.ready=true
+    start vendor.boot-default

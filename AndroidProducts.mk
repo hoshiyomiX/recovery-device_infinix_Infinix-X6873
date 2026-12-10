@@ -6,4 +6,5 @@
 #
 
 PRODUCT_MAKEFILES := \
+    $(LOCAL_DIR)/twrp_X6873.mk \
     $(LOCAL_DIR)/fox_X6873.mk

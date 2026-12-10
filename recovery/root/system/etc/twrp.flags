@@ -12,7 +12,7 @@
 # Firmware
 /dtbo                   emmc            /dev/block/by-name/dtbo                                                                                 flags=display=dtbo;slotselect;backup;flashimg
 /init_boot              emmc            /dev/block/by-name/init_boot                                                                            flags=display=init_boot;slotselect;backup;flashimg
-/metadata               ext4            /dev/block/by-name/metadata                                                                             flags=display=metadata;backup
+/metadata               f2fs            /dev/block/by-name/metadata                                                                             flags=display=metadata;backup
 /misc                   emmc            /dev/block/by-name/misc                                                                                 flags=display=misc;backup
 
 # Sensitive Data
@@ -51,7 +51,7 @@
 
 # Removable Storage
 /external_sd            auto            /dev/block/mmcblk1p1                            /dev/block/mmcblk0p1                                    flags=display="Micro SD Card";storage;wipeingui;removable;backup=0
-/usb_otg                auto            /dev/block/sda1                                 /dev/block/sda          /dev/block/sdd1                 flags=display="USB-OTG";storage;wipeingui;removable;backup=0
+# USB OTG is discovered from the USB sysfs entries in recovery.fstab.
 
 # Flashable logical partitions
 /system_image_a         emmc            /dev/block/mapper/system_a                                                                              flags=display="system_a";backup;flashimg
@@ -62,8 +62,7 @@
 /odm_image              emmc            /dev/block/mapper/odm                                                                                   flags=display="ODM image";slotselect;backup;flashimg
 
 # Data partition (FBE encrypted)
-/data                   f2fs            /dev/block/by-name/userdata                                                                             flags=display="Data";encryptable=footprint;backup=1;formattable;length=-16384
+/data                   f2fs            /dev/block/by-name/userdata                                                                             flags=display="Data";backup=1;formattable
 
-# Cache
-/cache                  ext4            /dev/block/by-name/cache                                                                                flags=display="Cache";backup;formattable
-/tranfs                 ext4            /dev/block/by-name/tranfs                                                                               flags=display="TranFS";backup;formattable
+# Preserve vendor metadata backups; do not expose tranfs as wipeable cache.
+/tranfs                 ext4            /dev/block/by-name/tranfs                                                                               flags=display="TranFS";backup=0

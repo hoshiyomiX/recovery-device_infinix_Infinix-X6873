@@ -1,5 +1,5 @@
 # UI Related
-OF_SCREEN_H := 2400
+OF_SCREEN_H := 2720
 OF_STATUS_INDENT_LEFT := 48
 OF_STATUS_INDENT_RIGHT := 48
 OF_CLOCK_POS := 1
@@ -24,3 +24,5 @@ OF_USE_GREEN_LED := 0
 OF_FLASHLIGHT_ENABLE := 0
 
 OF_MAINTAINER := hoshiyomiX
+# Match the SP02 AIDL boot-control service declared in the recovery overlay.
+OF_USE_AIDL_BOOT_CONTROL := 1

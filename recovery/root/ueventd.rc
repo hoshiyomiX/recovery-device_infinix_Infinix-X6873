@@ -81,8 +81,9 @@
 
 # TrustonicTEE driver
 /dev/mobicore             0600   system     system
-/dev/mobicore-user        0666   system     system
-/dev/t-base-tui           0666   system     system
+/dev/mobicore-user        0660   system     system
+/dev/t-base-tui           0660   system     system
+/dev/teeperf              0660   system     system
 
 # TEE devices for Keymint 3.0
 /dev/tee0                 0660   system     system

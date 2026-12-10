@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # BoardConfig template adapted from Andrikurn/twrp_device_infinix_X6728
-# Hardware values remain X6873-native (MT6897, UFS 4.0, armv8-2a, 1080x2400).
+# SP02 hardware values verified on X6873 (MT6897, UFS, 1224x2720).
 #
 
 DEVICE_PATH := device/infinix/X6873
@@ -92,6 +92,7 @@ BOARD_INFINIX_DYNAMIC_PARTITIONS_PARTITION_LIST += \
     product \
     system \
     system_ext \
+    system_dlkm \
     vendor \
     vendor_dlkm \
     odm \
@@ -156,13 +157,13 @@ TARGET_RECOVERY_DEVICE_MODULES += strace
 RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/strace
 
 # Display
-TARGET_SCREEN_WIDTH   := 1080
-TARGET_SCREEN_HEIGHT  := 2400
+TARGET_SCREEN_WIDTH   := 1224
+TARGET_SCREEN_HEIGHT  := 2720
 TARGET_SCREEN_DENSITY := 480
 
 # Init
 TARGET_INIT_VENDOR_LIB         := libinit_X6873
-TARGET_RECOVERY_DEVICE_MODULES := libinit_X6873
+TARGET_RECOVERY_DEVICE_MODULES += libinit_X6873
 
 # NOTE: All TW_* and OF_* flags have been moved to twrp.mk and fox.mk
 # respectively, per fox_14.1 template structure. See device/infinix/X6873/twrp.mk

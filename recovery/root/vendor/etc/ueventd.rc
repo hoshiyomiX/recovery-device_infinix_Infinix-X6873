@@ -1,6 +1,10 @@
 # Vendor ueventd configuration for Infinix X6873
 
 # TEE devices
+/dev/mobicore            0600   system   system
+/dev/mobicore-user       0660   system   system
+/dev/t-base-tui          0660   system   system
+/dev/teeperf             0660   system   system
 /dev/tee0                0660   system   system
 /dev/teepriv0            0660   system   system
 

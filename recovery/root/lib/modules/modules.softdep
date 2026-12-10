@@ -1,12 +1,10 @@
-# Soft dependencies for Infinix X6873 kernel modules
-# Format: module_name pre: dependency1 dependency2
-
-# TEE requires EMI first
-mcDrvModule pre: emi
-
-# RPMB requires TEE
-rpmb pre: mcDrvModule
-rpmb-mtk pre: rpmb mcDrvModule
-
-# TEE performance monitoring
-teeperf pre: mcDrvModule
+softdep mtk_dvfsrc post: mtk-dvfsrc-regulator
+softdep mtk_dvfsrc post: mtk-dvfsrc-devfreq
+softdep mtk_dvfsrc post: mtk-emi
+softdep mtk_afe_external post: mediatek-drm
+softdep clkbuf pre: mt6685-core
+softdep sspm_v3 pre: tinysys-scmi.ko
+softdep tran_ufshcd_core pre: governor_simpleondemand
+softdep mt6897_dcm pre:mtk_dcm.ko
+softdep mtk_sec_heap pre: apusys
+softdep slbc_mt6897 pre: tinysys-scmi.ko

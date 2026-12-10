@@ -19,10 +19,12 @@ vendor_dlkm                                            /vendor_dlkm           er
 vendor_dlkm                                            /vendor_dlkm           ext4     ro                                wait,slotselect,avb,logical,first_stage_mount
 odm_dlkm                                               /odm_dlkm              erofs    ro                                wait,slotselect,avb,logical,first_stage_mount
 odm_dlkm                                               /odm_dlkm              ext4     ro                                wait,slotselect,avb,logical,first_stage_mount
+system_dlkm                                            /system_dlkm           erofs    ro                                wait,slotselect,avb,logical,first_stage_mount
+system_dlkm                                            /system_dlkm           ext4     ro                                wait,slotselect,avb,logical,first_stage_mount
 
 # Userdata partition
-/dev/block/by-name/metadata     /metadata               ext4            noatime,nosuid,nodev,discard wait,check,formattable,first_stage_mount
-/dev/block/by-name/userdata     /data                   f2fs            noatime,nosuid,nodev,discard,noflush_merge,fsync_mode=nobarrier,reserve_root=134217,resgid=1065,inlinecrypt wait,check,formattable,quota,reservedsize=128m,latemount,resize,readahead_size_kb=512,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption
+/dev/block/by-name/metadata     /metadata               f2fs            noatime,nosuid,nodev,discard wait,check,formattable,first_stage_mount
+/dev/block/by-name/userdata     /data                   f2fs            noatime,nosuid,nodev,discard,noflush_merge,fsync_mode=nobarrier,reserve_root=134217,resgid=1065,inlinecrypt wait,check,formattable,quota,reservedsize=128m,latemount,resize,readahead_size_kb=512,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption,fsverity
 
 # Need to have this entry in here even though the mount point itself is no longer needed.
 # The update_engine code looks for this entry in order to determine the boot device address
@@ -32,8 +34,12 @@ odm_dlkm                                               /odm_dlkm              ex
 # Persist partition for TEE
 /dev/block/by-name/persist      /mnt/vendor/persist     ext4            noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable
 
-# Use tranfs as cache
-/dev/block/by-name/tranfs       /cache                  ext4            noatime,nosuid,nodev,discard                    wait,check,formattable
+# Stock tranfs contains vendor metadata backups; it is not a cache partition.
+/dev/block/by-name/tranfs       /tranfs                 ext4            noatime,nosuid,nodev,noauto_da_alloc,discard    wait,check,nofail
+
+# Match removable USB devices by topology, not internal UFS sda/sdb names.
+/devices/platform/soc/11201000.usb0/11200000.xhci* /usb_otg auto defaults voldmanaged=usbotg:auto
+/devices/platform/soc/11211000.usb1/11210000.xhci* /usb_otg_1 auto defaults voldmanaged=usbotg1:auto
 
 # Protect partitions
 /dev/block/by-name/protect1     /mnt/vendor/protect_f   ext4            noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable

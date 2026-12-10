@@ -1,93 +1,38 @@
-# BLOB MANIFEST — X6873 Supplementary Blobs
+# X6873 SP02 public firmware assets
 
-This manifest documents the supplementary blobs fetched from the Infinix X6873 firmware dump and merged into the recovery tree.
+The authoritative inventory is [BLOB_MANIFEST.json](BLOB_MANIFEST.json). It records source paths, SHA256, sizes, modes, removals, dependency providers and the firmware identity. Assets were read through `su` from the running X6873, not downloaded from the older firmware dump.
 
-## Source
+Source: `X6873-16.3.0.160SP02(OP003PF001AZ)`, Android 16, security patch `2026-10-05`, active slot `_a`, kernel `6.1.157-android14-11-ga8b0b542991e-ab15601211`. The vendor interface baseline is SDK/VNDK 34.
 
-- **Repository**: [rama-firmware-dumps/Infinix-X6873](https://gitlab.com/rama-firmware-dumps/infinix/Infinix-X6873)
-- **Branch**: `X6873-16.2.0.150SP12(OP003PF001AZ)`
-- **Fetch method**: GitLab API endpoint (`/api/v4/projects/.../repository/files/:path/raw?ref=:branch`) with curl. Raw endpoint (`/-/raw/...`) was used initially but rate-limited after the first batch.
-- **Total attempted**: 28 blobs
-- **Fetched OK**: 27
-- **Failed**: 1 (rate-limited, non-critical)
-- **Total bytes**: 1,618,342
+| Kind | Files | Source |
+|---|---:|---|
+| Kernel modules | 297 | Active vendor_boot PLATFORM fragment and mounted vendor/odm/system DLKM dependency closure |
+| Executables/libraries | 93 | Public system/vendor/system_ext, vendor_boot and VNDK 34 providers |
+| Static Trustonic assets | 44 | `/vendor/app/mcRegistry` |
+| Firmware/config binaries | 19 | `/vendor/firmware`, `/odm/firmware` |
+| DTB container | 1 | Active vendor_boot header v4 |
+| Init/fstab references and generated module metadata | 24 | `docs/stock` and generated `.modinfo` metadata |
+| VINTF manifests and their reference copies | 12 | Six stock Boot/Gatekeeper/KeyMint/SecureClock/SharedSecret/Paytrigger fragments |
+| **Total inventoried assets** | **490** | Each content checked and hashed |
 
-## Why these blobs
+The existing recovery-only `libverbose_abort_shim.so` is listed separately under `generated_assets`. Its source provenance is unresolved; it is not presented as a stock blob, and no exported ELF has a DT_NEEDED reference to it.
 
-The X6728 template (`Andrikurn/twrp_device_infinix_X6728`) ships a richer set of TWRP-relevant blobs than the X6873 source tree had. The blobs below fill the gap so the X6873 ported tree matches the X6728 feature set:
+Five HTML placeholders masquerading as legacy HIDL Gatekeeper/Keymaster libraries were removed. The sixth HTML file, `vendor/lib64/libion.so`, was replaced with the real VNDK 34 provider. The old static `031c…` driver/trustlet pair is absent from current public firmware and was removed with its init preload. Private provisioning was not used to fill that gap.
 
-- **Paytrigger HAL** — Transsion payment-trigger TEE service + libs (X6728 has these, X6873 lacked them entirely)
-- **Tranlog libs** — Transsion logging TEE libs (X6728 has them, X6873 lacked)
-- **Trustonic VINTF manifests** — secureclock + sharedsecret AIDL HAL declarations
-- **AIDL health V1/V2/V4 NDK libs** — for the AIDL health service
-- **Keystore2 AIDL libs** — V1-cpp + V5-ndk + support libs (aaid, apc_compat, crypto, attestation-app-id, keyutils)
-- **rkp-V3-ndk** — Remote Key Provisioning (required by KeyMint V3+)
-- **system_ext trustonic libs** — `libTeeClient.so` (TUI client) + `libtrankeytask.so` (TranKey task)
+Generic system ABI libraries such as binder and HIDL runtime must come from the recovery source. Vendor processes have their own copied vendor/VNDK providers in `vendor/lib64` and `vendor/lib64/recovery`, selected through service-local search paths. Core runtime/linker libraries are never copied. This checks dependency names and providers; the final image still needs symbol/namespace verification.
 
-## Fetched blobs (27 OK)
+System clients really require KeyMint V4 libraries while the vendor HAL implements V3. Both coexist in working Android. A V3 filename cannot satisfy a V4 DT_NEEDED entry. Separate system and vendor Gatekeeper libraries are preserved for their different dependency chains.
 
-| Destination path | Size | Type | Source path |
-|---|---:|---|---|
-| `vendor/bin/hw/vendor.transsion.hardware.security.paytrigger@1.0-service` | 24,160 | ELF | `vendor/bin/hw/...` |
-| `vendor/lib64/libpaytrigger.trustonic.so` | 18,824 | ELF | `vendor/lib64/...` |
-| `vendor/lib64/vendor.transsion.hardware.security.paytrigger-V1-ndk.so` | 42,008 | ELF | `vendor/lib64/...` |
-| `vendor/lib64/libtneclient.so` | 24,352 | ELF | `vendor/lib64/...` |
-| `vendor/lib64/libtranlog.so` | 81,968 | ELF | `vendor/lib64/...` |
-| `vendor/lib64/vendor.transsion.hardware.tranlogconfig-V1-ndk.so` | 46,456 | ELF | `vendor/lib64/...` |
-| `vendor/lib64/vendor.transsion.hardware.tranlog-V1-ndk.so` | 59,224 | ELF | `vendor/lib64/...` |
-| `vendor/etc/init/vendor.transsion.hardware.security.paytrigger@1.0-service.rc` | 394 | ASCII | `vendor/etc/init/...` |
-| `vendor/etc/vintf/manifest/vendor.transsion.hardware.security.paytrigger@1.0-service.xml` | 227 | XML | `vendor/etc/vintf/manifest/...` |
-| `vendor/etc/vintf/manifest/android.hardware.security.secureclock-service.trustonic.xml` | 191 | XML | `vendor/etc/vintf/manifest/...` |
-| `vendor/etc/vintf/manifest/android.hardware.security.sharedsecret-service.trustonic.xml` | 193 | XML | `vendor/etc/vintf/manifest/...` |
-| `vendor/etc/vintf/manifest/android.hardware.health-service.example.xml` | 201 | XML | `vendor/etc/vintf/manifest/...` |
-| `system/lib64/android.hardware.security.rkp-V3-ndk.so` | 85,848 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.hardware.security.secureclock-V1-ndk.so` | 69,056 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.hardware.security.sharedsecret-V1-ndk.so` | 85,584 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.hardware.health-V1-ndk.so` | 85,472 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.hardware.health-V2-ndk.so` | 85,560 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.hardware.health-V4-ndk.so` | 85,672 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.system.keystore2-V1-cpp.so` | 119,240 | ELF | `system/system/lib64/...` |
-| `system/lib64/android.system.keystore2-V5-ndk.so` | 119,344 | ELF | `system/system/lib64/...` |
-| `system/lib64/libkeystore2_aaid.so` | 35,256 | ELF | `system/system/lib64/...` |
-| `system/lib64/libkeystore2_apc_compat.so` | 69,320 | ELF | `system/system/lib64/...` |
-| `system/lib64/libkeystore2_crypto.so` | 37,944 | ELF | `system/system/lib64/...` |
-| `system/lib64/libkeystore-attestation-application-id.so` | 52,040 | ELF | `system/system/lib64/...` |
-| `system/lib64/libkeyutils.so` | 35,152 | ELF | `system/system/lib64/...` |
-| `system_ext/lib64/libTeeClient.so` | 119,408 | ELF | `system_ext/lib64/...` |
-| `system_ext/lib64/libtrankeytask.so` | 235,248 | ELF | `system_ext/lib64/...` |
+All original 267 module names have current providers; the dependency closure adds 30. Five module metadata files were regenerated. Six stale dependency labels were omitted only after observing the consumer loaded without that named provider on the source device; the exact evidence is retained in `module_dependency_waivers`. These exceptions do not certify compatibility with a different boot kernel. Both generated load lists currently contain the 297-module closure; recovery load failures and ordering beyond declared dependencies still need boot validation.
 
-## Failed blobs (1)
+On the rooted source device with Termux Python and liblz4 installed:
 
-| Destination path | Reason | Severity |
-|---|---|---|
-| `system/lib64/android.hardware.security.keymint-V4-ndk.so` | GitLab rate-limit (HTTP 403) on both raw and API endpoints | **NON-CRITICAL** — `keymint-V3-ndk.so` already present in tree (X6873 ships V3, not V4). V4 was a bonus for SP12 compatibility but not required. |
-
-## How to re-fetch the failed blob
-
-If the rate-limit clears (typically within minutes), re-run:
-
-```bash
-curl -L --max-time 60 -sS -f \
-  -H "User-Agent: Mozilla/5.0" \
-  "https://gitlab.com/api/v4/projects/rama-firmware-dumps%2Finfinix%2FInfinix-X6873/repository/files/system%2Fsystem%2Flib64%2Fandroid.hardware.security.keymint-V4-ndk.so/raw?ref=X6873-16.2.0.150SP12%28OP003PF001AZ%29" \
-  -o recovery/root/system/lib64/android.hardware.security.keymint-V4-ndk.so
+```sh
+python tools/extract-device-blobs.py inventory
+python tools/extract-device-blobs.py sync
+python tools/extract-device-blobs.py verify
 ```
 
-## JSON manifest
+`inventory` reads and validates without replacing repository files. `sync` validates the complete export first, then replaces each destination atomically and writes the manifest. A failure during replacement is not a transaction across the whole tree; rerun verification before using it. `verify` is offline. The last sync's `disposition` describes that sync, not a diff against the upstream baseline.
 
-A machine-readable version is at `BLOB_MANIFEST.json` (alongside this file). Structure:
-
-```json
-{
-  "repo": "https://gitlab.com/rama-firmware-dumps/infinix/Infinix-X6873",
-  "branch": "X6873-16.2.0.150SP12(OP003PF001AZ)",
-  "total": 28,
-  "ok": 27,
-  "fail": 1,
-  "total_bytes": 1618342,
-  "entries": [
-    {"src": "...", "dst": "...", "ok": true, "size": 24160, "elf": true, "error": null},
-    ...
-  ]
-}
-```
+No credentials, vold keys, keystore databases, persist provisioning, keyboxes, RPMB contents or device identifiers are exported. The tool reads only selected public firmware and runtime module/provider metadata. See [the decryption audit](docs/decryption-sp02.md) for remaining build and recovery tests.

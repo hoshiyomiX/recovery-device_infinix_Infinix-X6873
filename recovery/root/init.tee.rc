@@ -1,5 +1,6 @@
 # TEE Service Configuration for Infinix X6873
-# Trustonic Kinibi TEE with Keymint 3.0
+# SP02 public static drivers with KeyMint V3 / Gatekeeper V1.
+# Persist provisioning stays on the device and is never packaged in this tree.
 
 # Start mcDriverDaemon (Trustonic TEE Daemon)
 service mobicore /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry \
@@ -7,20 +8,23 @@ service mobicore /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry 
         -r /vendor/app/mcRegistry/020f0000000000000000000000000000.drbin \
         -r /vendor/app/mcRegistry/05120000000000000000000000000001.drbin \
         -r /vendor/app/mcRegistry/05070000000000000000000000000000.drbin \
-        -r /vendor/app/mcRegistry/031c0000000000000000000000000000.drbin \
         -r /vendor/app/mcRegistry/07150000000000000000000000000000.drbin \
         -r /vendor/app/mcRegistry/07170000000000000000000000000000.drbin \
         -r /vendor/app/mcRegistry/07210000000000000000000000000000.drbin \
         -r /vendor/app/mcRegistry/08050000000000000000000000003419.drbin \
         -r /vendor/app/mcRegistry/40188311faf343488db888ad39496f9a.drbin \
         -r /vendor/app/mcRegistry/5020170115e016302017012521300000.drbin
-    user root
-    group root
+    class core
+    user system
+    group system
+    priority -20
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib64/recovery:/system/lib64
+    disabled
     seclabel u:r:recovery:s0
 
 # t-Drv naming reference:
 # 020f0000000000000000000000000000.drbin : utils
-# 031c0000000000000000000000000000.drbin : sec
+# 031c is absent from SP02's static registry; do not reuse an old firmware TA.
 # 05070000000000000000000000000000.drbin : goodix_fp (fingerprint)
 # 05120000000000000000000000000001.drbin : sec key provisioning
 # 06090000000000000000000000000000.drbin : drm keyinstall
@@ -33,9 +37,13 @@ service mobicore /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry 
 
 on init
     # Create mountpoint for /mnt/vendor/persist partition
+    mkdir /mnt/vendor 0771 root root
     mkdir /mnt/vendor/persist 0771 system system
 
 on post-fs
+    # Mount before touching directories below this mountpoint. This action is
+    # the only owner of persist setup; failures must be checked in recovery.log.
+    mount ext4 /dev/block/by-name/persist /mnt/vendor/persist rw
     chown system system /mnt/vendor/persist
     chmod 0771 /mnt/vendor/persist
 
@@ -60,15 +68,13 @@ on post-fs
     mkdir /mnt/vendor/persist/paytrigger
     chown system system /mnt/vendor/persist/paytrigger
     chmod 0777 /mnt/vendor/persist/paytrigger
+    setprop vendor.recovery.tee_fs_configured 1
 
 on post-fs-data
     # Create key provisioning directory
     mkdir /data/vendor/key_provisioning 0771 system system
 
-# NOTE: mobicore start trigger 'on property:ro.crypto.state=encrypted &&
-# property:ro.boot.dynamic_partitions=true' is declared in
-# init.recovery.mt6897.rc (matching fox_14.1 template pattern where it
-# lives in init.recovery.mt6768.rc, NOT in init.tee.rc).
+# Readiness and service-manager gates are owned by init.recovery.mt6897.rc.
 
 # For META/FACTORY mode (unencrypted)
 on property:ro.crypto.state=unsupported

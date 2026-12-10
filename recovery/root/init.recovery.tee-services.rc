@@ -1,0 +1,10 @@
+# Kept outside vendor/etc/init to avoid auto-load plus explicit-import duplicates.
+# Imported by init.recovery.mt6897.rc; started after Trustonic
+# readiness and both binder service managers. Validate recovery SELinux policy.
+service tee-1-1 /vendor/bin/hw/vendor.trustonic.tee@1.1-service
+    class hal
+    user system
+    group system
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib64/recovery:/system/lib64
+    disabled
+    seclabel u:r:recovery:s0

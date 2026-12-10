@@ -1,19 +1,18 @@
 # Recovery init for Infinix X6873 (MT6897)
-# Keymint 3.0 + Gatekeeper AIDL + Trustonic TEE
-# Adapted from tecno_LH8n-TWRP reference
+# SP02: AIDL Gatekeeper V1 / KeyMint V3 with Trustonic TEE.
 
 import /init.cgroup.rc
 import /init.tee.rc
+import /init.recovery.tee-services.rc
+import /init.recovery.boot-control.rc
 
 on init
     setprop sys.usb.configfs 1
-    setprop sys.usb.controller "musb-hdrc"
+    setprop sys.usb.controller "11201000.usb0"
     setprop sys.usb.ffs.aio_compat 1
-    export LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw
     symlink /system/etc/ /etc/
-    setprop crypto.ready 1
-    setprop ro.board.api_level 202404
-    start boot-hal-1-2
+    mkdir /tmp/misc 0700 root root
+    mkdir /tmp/misc/keystore 0700 root root
 
     # Set hardware properties for crypto HALs
     setprop ro.hardware.gatekeeper trustonic
@@ -23,50 +22,20 @@ on init
 on fs
     write /proc/bootprof "INIT:fs"
     install_keyring
-    wait /dev/block/platform/soc/11270000.ufshci
-    symlink /dev/block/platform/soc/11270000.ufshci /dev/block/bootdevice
+    wait /dev/block/platform/soc/112b0000.ufshci
+    symlink /dev/block/platform/soc/112b0000.ufshci /dev/block/bootdevice
     start adbd
 
 # We need vold early for metadata encryption
 on early-fs
     start vold
 
-on late-fs
-    # Mount RW partitions which need run fsck
-    mount_all /first_stage_ramdisk/fstab.mt6897 --late
-
+# TWRP owns /metadata -> dm-default-key -> /data mounting. Do not start
+# Android's late-fs mount/encryption flow in parallel with MetadataDecrypt.
 on post-fs
-    # Run mtk_plpath_utils before symlinks (per fox_14.1 template pattern)
-    exec u:r:update_engine:s0 root root -- /system/bin/mtk_plpath_utils
-    start mtk.plpath.utils.link
-
-    # Create necessary directories
-    mkdir /mnt/vendor/persist 0771 system system
-    
-    # Mount persist partition
-    mount ext4 /dev/block/by-name/persist /mnt/vendor/persist rw
-
-    # Create TEE directories
-    mkdir /mnt/vendor/persist/mcRegistry 0771 system system
-    mkdir /mnt/vendor/persist/keybox 0771 system system
-
-    # Set permissions for TEE devices
-    chmod 0660 /dev/tee0
-    chmod 0660 /dev/teepriv0
-    chown system system /dev/tee0
-    chown system system /dev/teepriv0
-
-    # RPMB device permissions
-    chmod 0660 /dev/rpmb0
-    chmod 0660 /dev/mmcblk0rpmb
-    chown system system /dev/rpmb0
-    chown system system /dev/mmcblk0rpmb
-
+    exec_start mtk.plpath.utils.link
     symlink /dev/block/mapper/pl_a /dev/block/by-name/preloader_raw_a
     symlink /dev/block/mapper/pl_b /dev/block/by-name/preloader_raw_b
-
-on boot
-    start mtk.plpath.utils.link
 
 on property:persist.vendor.mtk.pl_lnk=1
     symlink /dev/block/mapper/pl_a /dev/block/by-name/preloader_raw_a
@@ -105,87 +74,50 @@ service mtk.plpath.utils.link /system/bin/mtk_plpath_utils
     disabled
     seclabel u:r:recovery:s0
 
-# Gatekeeper Service (AIDL V1) — declared inline per X6728 template pattern.
-# The vendor/etc/init/android.hardware.gatekeeper-service.trustonic.rc file was
-# removed (it declared the same binary under a different service name
-# 'vendor.gatekeeper-default' with user=system and no seclabel, conflicting
-# with this inline declaration). X6728 keeps all Trustonic HAL services inline.
+# Vendor processes use their SP02 vendor/VNDK providers. System clients keep
+# the recovery platform ABI; never export this search path globally.
 service gatekeeper-1-0 /vendor/bin/hw/android.hardware.gatekeeper-service.trustonic
-    interface android.hardware.gatekeeper-V1::IGatekeeper default
-    user root
-    group root
+    class early_hal
+    interface aidl android.hardware.gatekeeper.IGatekeeper/default
+    user system
+    group system
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib64/recovery:/system/lib64
     disabled
     seclabel u:r:recovery:s0
 
-# Keymint Service (AIDL 3.0) — declared inline per X6728 template pattern.
-# The vendor/etc/init/android.hardware.security.keymint@3.0-service.trustonic.rc
-# file was removed (same conflict reason as gatekeeper above).
-# Note: user=root required for TEE communication (was 'nobody' before — caused
-# KeyMint service to fail talking to mcDriverDaemon). X6728 uses root for all
-# Trustonic HAL services.
 service keymint-3-0 /vendor/bin/hw/android.hardware.security.keymint@3.0-service.trustonic
     class early_hal
-    interface android.hardware.security.keymint-V3::IKeymintDevice default
-    interface android.hardware.security.secureclock-V1::ISecureClock default
-    interface android.hardware.security.sharedsecret-V1::ISharedSecret default
-    user root
-    group root
+    interface aidl android.hardware.security.keymint.IKeyMintDevice/default
+    interface aidl android.hardware.security.keymint.IRemotelyProvisionedComponent/default
+    interface aidl android.hardware.security.secureclock.ISecureClock/default
+    interface aidl android.hardware.security.sharedsecret.ISharedSecret/default
+    user system
+    group system
+    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib64/hw:/vendor/lib64/recovery:/system/lib64
+    disabled
     seclabel u:r:recovery:s0
 
-# Trustonic TEE 1.1 service is declared in
-# vendor/etc/init/vendor.trustonic.tee@1.1-service.rc (auto-loaded by init).
-# No duplicate inline declaration here.
-
-# Start mobicore on encrypted dynamic-partitions devices.
-# This trigger matches fox_14.1 template pattern (init.recovery.mt6768.rc line 73-74).
-# Port also has 2 additional mobicore triggers below (hwservicemanager.ready + post-fs-data)
-# which provide redundancy — init deduplicates multiple start requests.
-on property:ro.crypto.state=encrypted && property:ro.boot.dynamic_partitions=true
+# The fs property records completion of init.tee.rc setup commands, not proof
+# of a successful persist mount. Confirm /proc/mounts in the recovery test.
+on property:vendor.recovery.tee_fs_configured=1 && property:servicemanager.ready=true && property:hwservicemanager.ready=true
     start mobicore
 
-# Priority 2 fix: align with X6728 pattern — start gatekeeper/keymint only
-# after Trustonic TEE (mobicore) is ready, not on crypto.ready (which fires
-# too early, before mobicore is running).
-on property:ro.vendor.trustonic.ready=true
+# mcDriverDaemon publishes ro.vendor.trustonic.ready. Disabled prevents a
+# class_start from bypassing this gate. HAL registration still needs runtime
+# verification; keystore waits for the KeyMint binder service.
+on property:ro.vendor.trustonic.ready=true && property:servicemanager.ready=true && property:hwservicemanager.ready=true && property:vendor.recovery.tee_fs_configured=1
     start gatekeeper-1-0
     start keymint-3-0
     start tee-1-1
+    start keystore2
 
-on property:hwservicemanager.ready=true
-    start mobicore
-    start gatekeeper-1-0
-    start keymint-3-0
-    start tee-1-1
-
-on property:ro.crypto.state=unsupported
-    stop mobicore
-    stop gatekeeper-1-0
-    stop keymint-3-0
-
-on property:ro.crypto.state=unencrypted
-    stop mobicore
-    stop gatekeeper-1-0
-    stop keymint-3-0
-
-on property:twrp.decrypt.done=true
-    stop mobicore
-    stop gatekeeper-1-0
-    stop keymint-3-0
-
-on property:crypto.ready=0
-    stop mobicore
-    stop gatekeeper-1-0
-    stop keymint-3-0
-
-# Keystore2 Service (AIDL) — declared inline per fox_14.1 template pattern.
-# Without this declaration, keystore2 may not start properly in recovery,
-# breaking FBE decryption (keystore2 is the gateway between TWRP and keymint).
+# Keep TEE/HALs available after CE unlock for later key operations.
 service keystore2 /system/bin/keystore2 /tmp/misc/keystore
     class early_hal
     interface aidl android.system.keystore2.IKeystoreService/default
     user root
     group root keystore readproc log
-    writepid /dev/cpuset/foreground/tasks
+    disabled
     seclabel u:r:recovery:s0
     override
 
@@ -203,9 +135,6 @@ on post-fs-data
     mkdir /data/vendor_de 0770 system system
     mkdir /data/vendor_de/0 0770 system system
     mkdir /data/vendor_de/0/cryptoeng 0770 system system
-
-    # Start TEE daemon
-    start mobicore
 
     # Start Health HAL (now declared above)
     start vendor.health-default

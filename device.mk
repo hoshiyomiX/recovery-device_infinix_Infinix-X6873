@@ -70,10 +70,8 @@ PRODUCT_PROPERTY_OVERRIDES += ro.twrp.vendor_boot=true
 # Dynamic Partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 
-# Boot control HAL
-PRODUCT_PACKAGES += \
-    android.hardware.boot@1.2-mtkimpl \
-    android.hardware.boot@1.2-mtkimpl.recovery
+# AIDL boot-control service and its libmtk_bsg dependency are supplied by the
+# SP02 recovery overlay. Do not mix in a HIDL implementation-only package.
 
 PRODUCT_PACKAGES_DEBUG += \
     bootctl

@@ -33,7 +33,7 @@ ro.vendor.trustonic.tee.enable=1
 ro.board.platform=mt6897
 ro.mediatek.platform=mt6897
 ro.mediatek.chip_ver=01
-ro.mediatek.version.release=X6873-15.0.3.116SP01
+ro.mediatek.version.release=X6873-16.3.0.160SP02(OP003PF001AZ)
 
 # Display
 ro.sf.lcd_density=480

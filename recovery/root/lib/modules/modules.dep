@@ -1,21 +1,69 @@
-8250_mtk.ko:
-adsp.ko:
+mtk_disp_notify.ko:
+uarthub_drv.ko: mtk_disp_notify.ko
+mtk-uart-apdma.ko:
+8250_mtk.ko: uarthub_drv.ko mtk-uart-apdma.ko
+tnek.ko:
+transsion_tranlog.ko:
+adaptive-ts.ko: tnek.ko transsion_tranlog.ko mtk_disp_notify.ko
 aee_aed.ko:
-aee_hangdet.ko:
-aee_rs.ko:
+mrdump.ko:
+log_store.ko: mrdump.ko
+device-apc-common.ko: aee_aed.ko log_store.ko
+irq-dbg.ko:
+mtk-mbox.ko:
+mtk_slbc.ko:
+emi.ko:
+clk-common.ko: aee_aed.ko
+adsp.ko: device-apc-common.ko aee_aed.ko irq-dbg.ko mtk-mbox.ko mtk_slbc.ko emi.ko mrdump.ko clk-common.ko
+aee_hangdet.ko: mrdump.ko
+tinysys-scmi.ko:
+mmprofile.ko: aee_aed.ko
+iommu_debug.ko: aee_aed.ko
+vcp_status.ko:
+mtk-smi.ko: aee_aed.ko
+mtk-smi-dbg.ko: mtk-smi.ko emi.ko
+mtk-cmdq-drv-ext.ko: irq-dbg.ko mmprofile.ko iommu_debug.ko aee_aed.ko vcp_status.ko mtk-smi-dbg.ko device-apc-common.ko
+mtk_rpmsg_mbox.ko: mtk-mbox.ko
+mtk_tinysys_ipi.ko: mtk_rpmsg_mbox.ko mtk-mbox.ko
+mtk-mmdvfs-v3.ko: vcp_status.ko mtk_tinysys_ipi.ko mtk-smi-dbg.ko clk-common.ko
+mtk-icc-core.ko:
+mtk_sync.ko:
+system_heap.ko:
+mtk-mml.ko: mtk-cmdq-drv-ext.ko mtk-mmdvfs-v3.ko mtk-icc-core.ko mtk_slbc.ko mtk-smi-dbg.ko aee_aed.ko mtk_sync.ko system_heap.ko tinysys-scmi.ko
+mtk_dramc.ko:
+mtk-mminfra-debug.ko: tinysys-scmi.ko mtk-smi-dbg.ko mtk-cmdq-drv-ext.ko vcp_status.ko device-apc-common.ko aee_aed.ko clk-common.ko
+mtk_bp_thl.ko:
+leds-mtk.ko: mtk_bp_thl.ko
+mtk-mmdvfs.ko: mmprofile.ko mtk-smi-dbg.ko
+mtk-dvfsrc.ko:
+mtk-mmdvfs-ftrace.ko:
+mtk-mmdvfs-debug.ko: mtk-mmdvfs-v3.ko mtk-mmdvfs.ko mtk-mmdvfs-ftrace.ko mtk-smi-dbg.ko clk-common.ko mrdump.ko
+mmqos-common.ko: mtk-smi.ko mrdump.ko mtk-icc-core.ko mtk_dramc.ko emi.ko mtk-mmdvfs.ko mtk-smi-dbg.ko mtk-dvfsrc.ko mtk-mmdvfs-v3.ko mtk-mmdvfs-debug.ko vcp_status.ko mtk_tinysys_ipi.ko
+vis_display.ko:
+mtk-afe-external.ko:
+drm_dma_helper.ko:
+mtk_panel_ext.ko:
+drm_display_helper.ko:
+mediatek-drm.ko: tinysys-scmi.ko mmprofile.ko mtk-mml.ko mtk-icc-core.ko mtk-cmdq-drv-ext.ko mtk_dramc.ko mtk-smi.ko mtk-mminfra-debug.ko leds-mtk.ko aee_aed.ko mtk-smi-dbg.ko mtk_disp_notify.ko mmqos-common.ko mtk_slbc.ko vis_display.ko mtk_sync.ko vcp_status.ko mtk-afe-external.ko iommu_debug.ko system_heap.ko drm_dma_helper.ko transsion_tranlog.ko mtk_panel_ext.ko clk-common.ko mrdump.ko tnek.ko mtk-mmdvfs.ko drm_display_helper.ko
+aee_rs.ko: aee_aed.ko mediatek-drm.ko
 arm_dsu_pmu.ko:
-aw86224_light.ko:
-aw9620x.ko:
-blocktag.ko:
+tran-led-core.ko:
+aw86224_light.ko: tran-led-core.ko
+aw9620x.ko: mtk_disp_notify.ko
+blocktag.ko: mrdump.ko
 bootprof.ko:
-bus-parity.ko:
-cache-parity.ko:
+dbg_error_flag.ko: mrdump.ko
+bus-parity.ko: dbg_error_flag.ko aee_aed.ko mrdump.ko
+cache-parity.ko: aee_aed.ko log_store.ko mrdump.ko
+trancam_driver_elapsedtime.ko:
+imgsensor-glue.ko:
+imgsensor.ko: trancam_driver_elapsedtime.ko aee_aed.ko imgsensor-glue.ko
+camera_eeprom_v4l2.ko: imgsensor.ko
 clk-bringup.ko:
-clk-chk-mt6897.ko: clk-common.ko
-clk-common.ko:
+clk-chk-mt6897.ko: clk-common.ko device-apc-common.ko
 clk-dbg-mt6897.ko: clk-common.ko
 clk-disable-unused.ko:
-clk-fmeter-mt6897.ko:
+clk-fmeter-mt6897.ko: clk-common.ko
 clk-mt6897-adsp.ko: clk-common.ko
 clk-mt6897-bus.ko: clk-common.ko
 clk-mt6897-cam.ko: clk-common.ko
@@ -27,217 +75,223 @@ clk-mt6897-peri.ko: clk-common.ko
 clk-mt6897-vcodec.ko: clk-common.ko
 clk-mt6897-vlp.ko: clk-common.ko
 clk-mt6897.ko: clk-common.ko
-clkbuf.ko:
-cmdq-platform-mt6897.ko: cmdq_helper_inf.ko
-cmdq_helper_inf.ko:
-cqhci.ko:
-dbg_error_flag.ko:
+spmi-mtk-pmif.ko: mrdump.ko aee_aed.ko
+clkbuf.ko: spmi-mtk-pmif.ko
+cmdq-platform-mt6897.ko: mtk-cmdq-drv-ext.ko
+cmdq_helper_inf.ko: mtk-cmdq-drv-ext.ko
+gpueb.ko: mtk_tinysys_ipi.ko mtk-mbox.ko
+mtk_gpu_hal.ko:
+pmic_lbat_service.ko:
+pmic_lvsys_notify.ko:
+mtk_low_battery_throttling.ko: pmic_lbat_service.ko pmic_lvsys_notify.ko
+mtk_dynamic_loading_throttling.ko: mtk_low_battery_throttling.ko
+mtk_mdpm.ko:
+mtk_pbm.ko: mtk_dynamic_loading_throttling.ko mtk_mdpm.ko
+mtk_gpufreq_wrapper.ko: gpueb.ko mtk_tinysys_ipi.ko mtk_gpu_hal.ko mtk_pbm.ko device-apc-common.ko
+thermal_interface.ko: mediatek-drm.ko leds-mtk.ko mtk_gpufreq_wrapper.ko mtk_dramc.ko
+cpufreq_sugov_ext.ko: thermal_interface.ko
+cpudvfs.ko: cpufreq_sugov_ext.ko
+cpuqos_v3.ko: mtk_slbc.ko
+cqhci.ko: blocktag.ko
+mtk_battery_oc_throttling.ko:
+mtk_peak_power_budget.ko: mtk_low_battery_throttling.ko mtk_battery_oc_throttling.ko
+flashlight.ko: mtk_pbm.ko mtk_peak_power_budget.ko
+cw8722.ko: flashlight.ko
 dbgtop-drm.ko:
-device-apc-common.ko:
 device-apc-mt6897.ko: device-apc-common.ko
-drm_display_helper.ko:
-drm_dma_helper.ko:
-emi-mpu.ko: emi.ko
-emi-slb.ko: emi.ko
-emi.ko:
+emi-mpu.ko: aee_aed.ko log_store.ko
+emi-slb.ko: aee_aed.ko
 et5904.ko:
-extcon-mtk-usb.ko:
+pd_dbg_info.ko:
+tc_adapter_class.ko:
+tc_common_class.ko:
+tc_algorithm_class.ko:
+tc_charger_class.ko:
+tc_misc_intf.ko: bootprof.ko tc_common_class.ko tc_algorithm_class.ko tc_charger_class.ko tc_adapter_class.ko
+tcpc_class.ko: pd_dbg_info.ko tc_adapter_class.ko tc_common_class.ko tc_misc_intf.ko
+extcon-mtk-usb.ko: tcpc_class.ko tc_misc_intf.ko
 extdev_io_class.ko:
 ffa_v10.ko:
-gpueb.ko:
+focaltech_ft3683g.ko: adaptive-ts.ko
+sspm_v3.ko: tinysys-scmi.ko
+mtk_qos.ko: sspm_v3.ko mtk_dramc.ko emi.ko tinysys-scmi.ko
+mtk_gpu_qos.ko: mtk_gpu_hal.ko mtk_gpufreq_wrapper.ko mtk_qos.ko
+ged.ko: mtk_gpufreq_wrapper.ko mtk_gpu_hal.ko system_heap.ko mediatek-drm.ko gpueb.ko mtk_tinysys_ipi.ko sspm_v3.ko mtk_gpu_qos.ko
+gz_trusty_mod.ko:
+gz_ipc_mod.ko: gz_trusty_mod.ko
+gz_tz_system.ko: gz_ipc_mod.ko gz_trusty_mod.ko
 haptic_drv_hv.ko:
-i2c-mt65xx.ko:
-industrialio-triggered-buffer.ko:
-iommu_debug.ko:
-iommu_secure.ko:
-irq-dbg.ko:
-isee-ffa.ko: ffa_v10.ko
+hiber.ko:
+pinctrl-mtk-v2.ko:
+pinctrl-mtk-common-v2_debug.ko: pinctrl-mtk-v2.ko
+i2c-mt65xx.ko: pinctrl-mtk-common-v2_debug.ko
 kfifo_buf.ko:
-last_bus.ko:
-leds-mtk-disp.ko:
-leds-mtk-pwm.ko:
-leds-mtk.ko:
-log_store.ko:
-low_latency_sched.ko:
-mcDrvModule.ko:
-mcupm.ko:
-mdp_drv_mt6897.ko:
+industrialio-triggered-buffer.ko: kfifo_buf.ko
+iommu_secure.ko:
+isee-ffa.ko: ffa_v10.ko bootprof.ko
+last_bus.ko: dbg_error_flag.ko aee_aed.ko
+leds-hk32f0301-old.ko: tran-led-core.ko
+mediatek-drm-gateic.ko: mediatek-drm.ko leds-mtk.ko
+rt4831a_drv.ko: leds-mtk.ko
+leds-mtk-disp.ko: mediatek-drm.ko mtk_panel_ext.ko mediatek-drm-gateic.ko rt4831a_drv.ko leds-mtk.ko
+leds-mtk-pwm.ko: leds-mtk.ko mediatek-drm.ko
+tran_sd_mod.ko:
+tran_scsi_mod.ko: tran_sd_mod.ko
+tran-ufshcd-core.ko: tran_sd_mod.ko tran_scsi_mod.ko
+tran_block.ko: tran-ufshcd-core.ko tran_sd_mod.ko tran_scsi_mod.ko
+low_latency_sched.ko: tran_sd_mod.ko tran-ufshcd-core.ko tran_scsi_mod.ko tran_block.ko
+mcDrvModule-ffa.ko: ffa_v10.ko transsion_tranlog.ko tnek.ko
+mcupm.ko: mtk-mbox.ko mtk_tinysys_ipi.ko
+mdp_drv_mt6897.ko: cmdq_helper_inf.ko iommu_debug.ko mtk-cmdq-drv-ext.ko mtk-icc-core.ko system_heap.ko mmprofile.ko aee_aed.ko mtk-smi-dbg.ko mtk-mmdvfs-v3.ko
 mediatek-cpufreq-hw.ko:
-mediatek-drm-gateic.ko:
-mediatek-drm-panel-drv.ko:
-mediatek-drm.ko:
-mkp.ko:
-mmprofile.ko:
-mmqos-common.ko:
+mediatek-drm-panel-drv.ko: mediatek-drm.ko mediatek-drm-gateic.ko mtk_panel_ext.ko
+mkp.ko: mrdump.ko
 mmqos-mt6897.ko: mmqos-common.ko
-monitor_hang.ko:
-mrdump.ko:
+monitor_hang.ko: mrdump.ko
 mt6315-regulator.ko:
 mt6338-core.ko:
 mt6363-regulator.ko:
 mt6368-regulator.ko:
-mt6375-adc.ko: mt6375.ko
-mt6375-auxadc.ko: mt6375.ko
-mt6375-battery.ko: mt6375.ko
-mt6375-charger.ko: mt6375.ko
+mt6375-adc.ko: industrialio-triggered-buffer.ko
+mt6375-auxadc.ko:
+mt6375-battery.ko: tc_common_class.ko tc_misc_intf.ko aee_aed.ko pmic_lbat_service.ko
+mt6375-charger.ko: tc_charger_class.ko
 mt6375.ko:
-mt6685-audclk.ko: mt6685-core.ko
+mt6685-audclk.ko:
 mt6685-core.ko:
-mt6897_dcm.ko:
-mtk-afe-external.ko:
-mtk-cmdq-drv-ext.ko: cmdq_helper_inf.ko
+mtk_dcm.ko:
+mt6897_dcm.ko: mtk_dcm.ko
 mtk-dvfsrc-devfreq.ko: mtk-dvfsrc.ko
-mtk-dvfsrc-helper.ko:
+mtk-dvfsrc-helper.ko: mtk-dvfsrc.ko mtk_dramc.ko aee_aed.ko
 mtk-dvfsrc-regulator.ko: mtk-dvfsrc.ko
-mtk-dvfsrc.ko:
-mtk-emi.ko:
-mtk-icc-core.ko:
-mtk-kpd.ko:
-mtk-mbox-mailbox.ko: mtk-mbox.ko
-mtk-mbox.ko:
-mtk-mmc-dbg.ko: mtk-mmc.ko
-mtk-mmc.ko:
-mtk-mmdvfs-debug.ko: mtk-mmdvfs.ko
-mtk-mmdvfs-ftrace.ko: mtk-mmdvfs.ko
-mtk-mmdvfs-v3-start.ko: mtk-mmdvfs-v3.ko
-mtk-mmdvfs-v3.ko: mtk-mmdvfs.ko
-mtk-mmdvfs.ko:
-mtk-mminfra-debug.ko:
-mtk-mminfra-imax.ko:
-mtk-mml-mt6897.ko: mtk-mml.ko
-mtk-mml.ko:
+mtk-emi.ko: mtk-dvfsrc.ko
+tran_expand_key.ko: monitor_hang.ko
+mtk-kpd.ko: tran_expand_key.ko
+mtk-mbox-mailbox.ko:
+mtk-mmc-dbg.ko: blocktag.ko mrdump.ko
+mtk-mmdvfs-v3-start.ko: mtk-mmdvfs-debug.ko mtk-mmdvfs-v3.ko
+mtk-mminfra-imax.ko: mtk-cmdq-drv-ext.ko mtk_slbc.ko
+mtk-mml-mt6897.ko: mtk-mml.ko mtk-cmdq-drv-ext.ko
 mtk-pm-domain-disable-unused.ko:
 mtk-pmic-keys.ko:
 mtk-pmic-wrap.ko:
 mtk-scpsys-bringup.ko:
-mtk-scpsys-mt6897.ko: mtk-scpsys.ko
+mtk-scpsys-mt6897.ko:
 mtk-scpsys.ko:
-mtk-smi-dbg.ko: mtk-smi.ko
-mtk-smi.ko:
 mtk-socinfo.ko:
-mtk-spmi-pmic-adc.ko: spmi-mtk-pmif.ko
-mtk-spmi-pmic.ko:
+mtk-spmi-pmic-adc.ko:
+mtk-spmi-pmic.ko: tran_expand_key.ko
 mtk-swpm-perf-arm-pmu.ko:
-mtk-uart-apdma.ko:
 mtk-vmm-spm.ko:
-mtk_battery_oc_throttling.ko:
-mtk_bp_thl.ko:
-mtk_dcm.ko:
-mtk_disp_notify.ko:
-mtk_dramc.ko:
-mtk_dynamic_loading_throttling.ko:
-mtk_gpu_hal.ko:
-mtk_gpufreq_wrapper.ko:
-mtk_iommu.ko:
-mtk_low_battery_throttling.ko:
-mtk_mdpm.ko:
-mtk_panel_ext.ko:
-mtk_pbm.ko:
+mtk_cm_ipi.ko: tinysys-scmi.ko
+mtk_cm_mgr.ko: mtk_cm_ipi.ko mtk_disp_notify.ko
+mtk_perf_ioctl.ko:
+mtk_ioctl_powerhal.ko:
+powerhal_cpu_ctrl.ko: cpudvfs.ko mtk_ioctl_powerhal.ko
+mtk_perf_ioctl_magt.ko:
+scheduler.ko: powerhal_cpu_ctrl.ko cpufreq_sugov_ext.ko thermal_interface.ko cpuqos_v3.ko
+mtk_fpsgo.ko: cpufreq_sugov_ext.ko mtk_perf_ioctl.ko powerhal_cpu_ctrl.ko mtk_perf_ioctl_magt.ko mediatek-drm.ko scheduler.ko mtk_cm_mgr.ko mtk-dvfsrc.ko thermal_interface.ko ged.ko
+tmem_ffa.ko: gz_tz_system.ko mcDrvModule-ffa.ko ffa_v10.ko
+mtk_sec_heap.ko: tmem_ffa.ko system_heap.ko
+mtk_heap_debug.ko: system_heap.ko mtk_sec_heap.ko mrdump.ko monitor_hang.ko
+mtk_iommu.ko: iommu_secure.ko iommu_debug.ko mtk-smi-dbg.ko
 mtk_printk_ctrl.ko:
-mtk_rpmsg_mbox.ko: mtk-mbox.ko
-mtk_slbc.ko:
-mtk_sync.ko:
-mtk_tinysys_ipi.ko:
 mtk_wdt.ko:
 mtu3.ko:
 mux_switch.ko:
 nfc_i2c.ko:
+nt37703a_fhdp_dsi_vdo_tm_tm_144hz_x6856.ko: mtk_panel_ext.ko
 nvmem_mtk-devinfo.ko:
-pca_tfcp_ta.ko:
-pd-chk-mt6897.ko:
-pd_dbg_info.ko:
+pages_prefilter.ko: transsion_tranlog.ko
+tc_ta_class.ko:
+pca_tfcp_ta.ko: tc_ta_class.ko tc_common_class.ko tc_adapter_class.ko tc_misc_intf.ko
+pd-chk-mt6897.ko: clk-common.ko clk-chk-mt6897.ko
 phy-mtk-ufs.ko:
 phy-mtk-xsphy.ko:
 pidmap.ko:
 pinctrl-mt6897.ko: pinctrl-mtk-v2.ko
-pinctrl-mtk-common-v2_debug.ko: pinctrl-mtk-v2.ko
-pinctrl-mtk-v2.ko:
-pmic_lbat_service.ko:
-pmic_lvsys_notify.ko:
-ps5170.ko:
+priority_allocate.ko: cpufreq_sugov_ext.ko
+ps5170.ko: mux_switch.ko
 pwm-mtk-disp.ko:
 reboot-mode.ko:
+regulator-vibrator.ko:
 reset-ti-syscon.ko:
-rpmb-mtk.ko: rpmb.ko mcDrvModule.ko
-rpmb.ko: mcDrvModule.ko
-rpmb-mtk.ko:
-rt4831a_drv.ko:
-rt5133-regulator.ko:
+rm692j0_fhdp_dsi_cmd_dsc_boe2_boe_144hz_lj9.ko: mtk_panel_ext.ko
+rm692j0_fhdp_dsi_cmd_dsc_boe_boe_144hz_cm8.ko: mtk_panel_ext.ko
+rm692j0_fhdp_dsi_cmd_dsc_boe_boe_144hz_lj9.ko: mtk_panel_ext.ko
+rpmb-mtk.ko: mcDrvModule-ffa.ko
+rpmb.ko:
+rt5133-regulator.ko: extdev_io_class.ko
 rt6160-regulator.ko:
-rt_pd_manager.ko:
-rtc-mt6685.ko: mt6685-core.ko
+rt_pd_manager.ko: tcpc_class.ko
+rtc-mt6685.ko: aee_aed.ko
+sd_tray.ko:
+sdcard_debug.ko:
 sec-rng.ko:
 sec.ko:
-slbc_ipi.ko:
-slbc_mt6897.ko: slbc_ipi.ko
+shrink_slabd.ko:
+slbc_ipi.ko: mtk_slbc.ko tinysys-scmi.ko
 slbc_trace.ko:
-smpu-hook-v1.ko:
-smpu.ko:
+slbc_mt6897.ko: slbc_trace.ko slbc_ipi.ko mtk_slbc.ko
+smpu.ko: emi-mpu.ko aee_aed.ko
+smpu-hook-v1.ko: smpu.ko
 spi-mt65xx.ko:
-spmi-mtk-mpu.ko: spmi-mtk-pmif.ko
-spmi-mtk-pmif.ko:
+splitswitch-gpio.ko:
+spmi-mtk-mpu.ko:
 syscon-reboot-mode.ko: reboot-mode.ko
-system_heap.ko:
-tc_adapter_class.ko:
-tc_algorithm_class.ko:
-tc_ambient_temp_det.ko:
-tc_audio.ko:
-tc_auto_test.ko:
-tc_charger_class.ko:
-tc_charger_framework.ko:
-tc_chg_type_det.ko:
-tc_common_class.ko:
-tc_gauge.ko:
-tc_hl7139a.ko:
-tc_hvdcp20_algo.ko:
-tc_lcd_notify.ko:
-tc_misc_intf.ko:
-tc_otg_ctrl.ko:
-tc_pd_adapter.ko:
-tc_pd_algo.ko:
-tc_pep20.ko:
-tc_pep50.ko:
-tc_pid_chg_algo.ko:
-tc_pmic.ko:
-tc_port_burning.ko:
-tc_sc8548_charger.ko:
-tc_ta_class.ko:
-tc_tc30_algo.ko:
-tc_tcpc.ko:
-tc_temp_forecast.ko:
-tc_tfcp_ta.ko:
-tcpc_class.ko:
-tcpc_mt6375.ko: tcpc_class.ko
+tc_tcpc.ko: tcpc_class.ko tc_charger_class.ko tc_common_class.ko
+tc_charger_framework.ko: tc_misc_intf.ko tc_common_class.ko transsion_tranlog.ko tc_algorithm_class.ko tc_charger_class.ko tc_tcpc.ko
+tc_ambient_temp_det.ko: tc_common_class.ko tc_charger_class.ko tc_charger_framework.ko tc_misc_intf.ko
+tc_audio.ko: tc_common_class.ko
+tc_auto_test.ko: tc_charger_class.ko tc_common_class.ko tc_algorithm_class.ko tc_misc_intf.ko
+tc_chg_type_det.ko: tc_tcpc.ko tc_charger_class.ko tc_common_class.ko tc_adapter_class.ko tc_misc_intf.ko
+tc_gauge.ko: tc_common_class.ko tc_auto_test.ko tc_charger_class.ko tc_misc_intf.ko
+tc_hl7139a.ko: tc_charger_class.ko
+tc_hvdcp20_algo.ko: tc_algorithm_class.ko tc_common_class.ko tc_charger_class.ko tc_misc_intf.ko tc_charger_framework.ko
+tc_lcd_notify.ko: tc_common_class.ko mtk_disp_notify.ko
+tc_otg_ctrl.ko: tc_adapter_class.ko tc_common_class.ko tc_charger_class.ko tc_misc_intf.ko tc_tcpc.ko
+tc_pd_adapter.ko: tcpc_class.ko tc_adapter_class.ko tc_tcpc.ko
+tc_pd_algo.ko: tc_common_class.ko tc_algorithm_class.ko tc_misc_intf.ko tc_charger_class.ko tc_adapter_class.ko tc_charger_framework.ko
+tc_pep20.ko: tc_algorithm_class.ko tc_common_class.ko tc_charger_class.ko tc_misc_intf.ko tc_charger_framework.ko
+tc_pep50.ko: tc_misc_intf.ko tc_adapter_class.ko tc_charger_class.ko tc_charger_framework.ko tc_common_class.ko tc_algorithm_class.ko tc_tcpc.ko
+tc_pid_chg_algo.ko: tc_charger_framework.ko tc_charger_class.ko tc_common_class.ko tc_misc_intf.ko
+tc_pmic.ko: tc_common_class.ko
+tc_port_burning.ko: transsion_tranlog.ko tc_common_class.ko tc_misc_intf.ko
+tc_sc8548_charger.ko: tc_charger_class.ko
+tc_tc30_algo.ko: tc_algorithm_class.ko tc_common_class.ko tc_charger_class.ko tc_misc_intf.ko tc_charger_framework.ko
+tc_temp_forecast.ko: tc_charger_class.ko tc_common_class.ko tc_misc_intf.ko
+tc_tfcp_ta.ko: tc_ta_class.ko tc_charger_class.ko tc_common_class.ko tc_misc_intf.ko
+tc_trancare.ko: tc_common_class.ko transsion_tranlog.ko tc_misc_intf.ko tc_charger_class.ko tc_charger_framework.ko tc_algorithm_class.ko
+tcpc_mt6375.ko: tcpc_class.ko pd_dbg_info.ko
 tcpci_late_sync.ko: tcpc_class.ko
-teeperf.ko: mcDrvModule.ko
-thd.ko:
-thermal_interface.ko:
+teeperf.ko:
+thd.ko: tnek.ko transsion_tranlog.ko
 timer-mediatek.ko:
-tinysys-scmi.ko:
 tkv.ko:
 tkv_recovery.ko:
-tnek.ko:
+tran-mtk-mmc-mod.ko: sd_tray.ko cqhci.ko mtk-mmc-dbg.ko rpmb-mtk.ko blocktag.ko pinctrl-mtk-common-v2_debug.ko sdcard_debug.ko
 tran-proc-bootdevice-mod.ko:
-tran-ufshcd-core.ko:
-tran-ufshcd-pltfrm.ko: tran-ufshcd-core.ko
-tran_block.ko:
-tran_charge_transfer.ko:
-tran_cps4021.ko:
-tran_expand_key.ko:
-tran_perf_util.ko:
+tran-ufshcd-pltfrm.ko: tran_sd_mod.ko tran-ufshcd-core.ko
+tran_audio_typec.ko: tcpc_class.ko tc_common_class.ko tc_misc_intf.ko splitswitch-gpio.ko
+tran_charge_transfer.ko: tc_common_class.ko tc_misc_intf.ko
+tran_wireless_manager.ko: tc_charger_framework.ko tc_common_class.ko tc_charger_class.ko tc_misc_intf.ko tc_tcpc.ko
+tran_cps4021.ko: tc_charger_class.ko tran_wireless_manager.ko
+tran_flashlight.ko: flashlight.ko tc_misc_intf.ko
+tran_fp_v2.ko: mtk_disp_notify.ko spi-mt65xx.ko
+trans_sched.ko: cpufreq_sugov_ext.ko tran-ufshcd-core.ko
+tran_health_sched.ko: transsion_tranlog.ko tnek.ko trans_sched.ko
+zsmalloc.ko:
+tran_zram.ko: zsmalloc.ko transsion_tranlog.ko
+tran_mm_collect.ko: transsion_tranlog.ko tran_zram.ko mtk_heap_debug.ko
+tran_perf_util.ko: transsion_tranlog.ko tnek.ko
+tran_pnpmgr.ko: mtk_fpsgo.ko
 tran_rhi.ko:
-tran_scsi_mod.ko:
-tran_sd_mod.ko:
-tran_usb_ctrl.ko:
-tran_wireless_manager.ko:
-tran_wireless_ta.ko:
-transsion_tranlog.ko:
-uarthub_drv.ko:
-ufs-mediatek-dbg.ko: ufs-mediatek-mod.ko
-ufs-mediatek-mod.ko: tran-ufshcd-pltfrm.ko
-usb_boost.ko:
-usb_dp_selector.ko:
-usb_meta.ko:
-vcp_status.ko:
-vtdr6126a_fhdp1224x2720_dsi_vdo_tm_144hz_x6873.ko:
+tran_usb_ctrl.ko: tc_charger_class.ko tc_common_class.ko tc_charger_framework.ko tc_misc_intf.ko tc_ta_class.ko
+tran_wireless_ta.ko: tc_charger_class.ko tc_adapter_class.ko
+ufs-mediatek-dbg.ko: aee_aed.ko irq-dbg.ko mrdump.ko
+ufs-mediatek-mod.ko: tran-ufshcd-pltfrm.ko ufs-mediatek-dbg.ko tran-proc-bootdevice-mod.ko tran-ufshcd-core.ko irq-dbg.ko tran_sd_mod.ko tran_scsi_mod.ko log_store.ko tnek.ko transsion_tranlog.ko blocktag.ko rpmb.ko
 xhci-mtk-hcd-v2.ko:
+usb_boost.ko: xhci-mtk-hcd-v2.ko mtu3.ko mtk-dvfsrc.ko mtk-dvfsrc-helper.ko
+usb_dp_selector.ko: mux_switch.ko mediatek-drm.ko
+usb_meta.ko: bootprof.ko
+vtdr6126a_fhdp1224x2720_dsi_vdo_tm_144hz_x6873.ko: mtk_panel_ext.ko

@@ -2,8 +2,8 @@
 # Adapted from tecno_LH8n-TWRP reference
 
 on early-init
-    write /sys/module/musb_hdrc/parameters/kernel_init_done 1
-    setprop sys.usb.configfs 0
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller "11201000.usb0"
 
 on post-fs
     # Use Google Vendor ID for ADB, Sideload, and fastboot (stock recovery-like)
@@ -43,15 +43,15 @@ on post-fs
 
 on boot
     setprop sys.usb.configfs 1
-    setprop sys.usb.controller "musb-hdrc"
-    setprop sys.usb.ffs.aio_compat 0
+    setprop sys.usb.controller "11201000.usb0"
+    setprop sys.usb.ffs.aio_compat 1
     write /sys/class/android_usb/android0/f_mtp/cpu_mask 0x80
     write /sys/module/usb_f_mtp/parameters/mtp_rx_cont 1
     chmod 0664 /sys/class/android_usb/android0/iSerial
     chown root system /sys/class/android_usb/android0/iSerial
 
-    chmod a+x config/usb_gadget/g1
-    chmod a+x config/usb_gadget/g1/strings/0x409
+    chmod 0771 /config/usb_gadget/g1
+    chmod 0771 /config/usb_gadget/g1/strings/0x409
     chmod 0666 /config/usb_gadget/g1/strings/0x409/product
 
     # for usb otg sdcard hot plug detection
@@ -102,7 +102,7 @@ on property:sys.usb.config=sideload && property:sys.usb.configfs=1
     setprop sys.usb.pid 0xD001
     start adbd
 
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=sideload && property:sys.usb.configfs=1
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
     write /config/usb_gadget/g1/idVendor ${sys.usb.vid}
     write /config/usb_gadget/g1/idProduct ${sys.usb.pid}
@@ -116,7 +116,7 @@ on property:sys.usb.config=fastboot && property:sys.usb.configfs=1
     setprop sys.usb.pid 0x4EE0
     start fastbootd
 
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
     write /config/usb_gadget/g1/idVendor ${sys.usb.vid}
     write /config/usb_gadget/g1/idProduct ${sys.usb.pid}
@@ -128,10 +128,6 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.u
 ### main function : mtp ###
 on property:sys.usb.config=mtp && property:sys.usb.configfs=1
     setprop sys.usb.pid 0x2008
-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp"
-    symlink /config/usb_gadget/g1/functions/mtp.gs0 /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
-    setprop sys.usb.state ${sys.usb.config}
 
 on property:sys.usb.config=mtp && property:sys.usb.configfs=1 && property:sys.usb.ffs.mtp.ready=1
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp"
