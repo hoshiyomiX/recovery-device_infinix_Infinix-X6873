@@ -4,8 +4,11 @@ import io
 import json
 import pathlib
 import struct
+import subprocess
+import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 TOOL = pathlib.Path(__file__).resolve().parents[1] / 'tools/extract-device-blobs.py'
 
@@ -155,6 +158,67 @@ class DeviceBlobsTests(unittest.TestCase):
             for name in ['modules.load', 'modules.load.recovery']:
                 (modules / name).write_text('uart-provider.ko\nconsumer.ko\n')
             with contextlib.redirect_stdout(io.StringIO()): self.assertTrue(tool.verify(root))
+
+    def sync_fixture(self, root, payloads, removed=()):
+        """Replace only the su boundary with a public-asset export stream."""
+        tool = self.module()
+        meta = {'firmware': 'fixture', 'assets': [], 'removed': list(removed), 'dependencies': []}
+        for path, payload in payloads.items():
+            meta['assets'].append({'path': path, 'source': '/vendor/app/mcRegistry/' + pathlib.Path(path).name,
+                'kind': 'trustlet', 'mode': 0o644, 'size': len(payload),
+                'sha256': tool.hashlib.sha256(payload).hexdigest()})
+
+        def export(command, *, input, stdout):
+            with tarfile.open(fileobj=stdout, mode='w') as archive:
+                entries = dict(payloads, **{'BLOB_MANIFEST.json': json.dumps(meta).encode()})
+                for path, payload in entries.items():
+                    member = tarfile.TarInfo(path)
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(tool.subprocess, 'run', side_effect=export), \
+                mock.patch.object(tool.sys, 'argv', [str(TOOL), 'sync', '--repo', str(root)]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            tool.main()
+
+    def prepare_sync_fixture(self, root):
+        for rel in ['recovery/root/lib/modules', 'recovery/root/vendor/firmware',
+                    'recovery/root/vendor/app/mcRegistry']:
+            (root / rel).mkdir(parents=True)
+        for name in ['modules.load', 'modules.load.recovery']:
+            (root / 'recovery/root/lib/modules' / name).write_text('')
+
+    def test_refresh_restores_asset_after_previous_removal(self):
+        path = 'recovery/root/vendor/app/mcRegistry/driver.drbin'
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            self.prepare_sync_fixture(root)
+            self.sync_fixture(root, {path: b'first firmware'})
+            self.sync_fixture(root, {}, [{'path': path, 'reason': 'absent from public firmware'}])
+            self.assertFalse((root / path).exists())
+            try:
+                self.sync_fixture(root, {path: b'restored firmware'})
+            except SystemExit as e:
+                self.fail(f'restored asset was removed during sync: {e}')
+            self.assertEqual((root / path).read_bytes(), b'restored firmware')
+            manifest = json.loads((root / 'BLOB_MANIFEST.json').read_text())
+            self.assertNotIn(path, [a['path'] for a in manifest['removed']])
+
+    def test_conflicting_current_removal_is_rejected_before_writes(self):
+        path = 'recovery/root/vendor/app/mcRegistry/driver.drbin'
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            self.prepare_sync_fixture(root)
+            self.sync_fixture(root, {path: b'original'})
+            before = (root / 'BLOB_MANIFEST.json').read_bytes()
+            try:
+                with self.assertRaisesRegex(ValueError, 'overlap'):
+                    self.sync_fixture(root, {path: b'replacement'}, [{'path': path, 'reason': 'conflict'}])
+            except SystemExit as e:
+                self.fail(f'conflicting export reached post-write verification: {e}')
+            self.assertEqual((root / path).read_bytes(), b'original')
+            self.assertEqual((root / 'BLOB_MANIFEST.json').read_bytes(), before)
 
 
 if __name__ == '__main__':

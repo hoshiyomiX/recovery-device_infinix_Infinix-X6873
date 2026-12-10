@@ -516,9 +516,6 @@ def main():
             meta = json.load(tar.extractfile('BLOB_MANIFEST.json'))
             previous_path = repo / 'BLOB_MANIFEST.json'
             previous = json.loads(previous_path.read_text()) if previous_path.exists() else {}
-            removed = {a['path']: a for a in previous.get('removed', [])}
-            removed.update({a['path']: a for a in meta['removed']})
-            meta['removed'] = sorted(removed.values(), key=lambda a: a['path'])
             shim = ROOT + 'vendor/lib64/libverbose_abort_shim.so'
             if (repo / shim).is_file():
                 payload = (repo / shim).read_bytes()
@@ -526,6 +523,16 @@ def main():
                 meta['generated_assets'] = [{'path': shim, 'source': 'retained recovery shim; source provenance unresolved',
                     'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest(), 'kind': 'elf'}]
             expected = {a['path']: a for a in meta['assets']}
+            active = {relative_path(a['path']) for a in meta['assets'] + meta.get('generated_assets', [])}
+            current_removed = {relative_path(a['path']): a for a in meta['removed']}
+            if active & current_removed.keys():
+                raise ValueError('asset/removal overlap: ' + ', '.join(sorted(active & current_removed.keys())))
+            # A public asset may return in a later firmware. Retire its historical
+            # tombstone before any writes; current contradictory exports are errors.
+            removed = {relative_path(a['path']): a for a in previous.get('removed', [])
+                       if relative_path(a['path']) not in active}
+            removed.update(current_removed)
+            meta['removed'] = sorted(removed.values(), key=lambda a: a['path'])
             members = {relative_path(m.name): m for m in tar if m.isfile()}
             if set(members) != set(expected) | {'BLOB_MANIFEST.json'}: raise ValueError('unexpected export members')
             # Validate the entire inventory before touching the workspace.

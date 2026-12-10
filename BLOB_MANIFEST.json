@@ -91,7 +91,7 @@
       "source": "/vendor/etc/ueventd.rc"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml",
@@ -100,7 +100,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/android.hardware.gatekeeper-service.trustonic.xml",
@@ -109,7 +109,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.gatekeeper-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/android.hardware.security.keymint-service.trustonic.xml",
@@ -118,7 +118,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.keymint-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/android.hardware.security.secureclock-service.trustonic.xml",
@@ -127,7 +127,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.secureclock-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/android.hardware.security.sharedsecret-service.trustonic.xml",
@@ -136,7 +136,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.sharedsecret-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "docs/stock/vendor/etc/vintf/manifest/vendor.transsion.hardware.security.paytrigger@1.0-service.xml",
@@ -3817,7 +3817,7 @@
       "source": "/vendor/bin/mcDriverDaemon"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml",
@@ -3826,7 +3826,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.gatekeeper-service.trustonic.xml",
@@ -3835,7 +3835,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.gatekeeper-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.security.keymint-service.trustonic.xml",
@@ -3844,7 +3844,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.keymint-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.security.secureclock-service.trustonic.xml",
@@ -3853,7 +3853,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.secureclock-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.security.sharedsecret-service.trustonic.xml",
@@ -3862,7 +3862,7 @@
       "source": "/vendor/etc/vintf/manifest/android.hardware.security.sharedsecret-service.trustonic.xml"
     },
     {
-      "disposition": "copied",
+      "disposition": "unchanged",
       "kind": "vintf",
       "mode": 420,
       "path": "recovery/root/vendor/etc/vintf/manifest/vendor.transsion.hardware.security.paytrigger@1.0-service.xml",
