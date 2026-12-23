@@ -1,6 +1,6 @@
 # OrangeFox Recovery Build Workflow - OPTIMIZED
 # Device: Infinix GT 30 Pro (X6873)
-# Compatible: OrangeFox R11.3 (fox_12.1 manifest)
+# Experimental source build; manifest/lunch compatibility is not established.
 # Maintainer: hoshiyomiX
 # Optimized for faster builds (~30-40% time reduction)
 
@@ -30,24 +30,12 @@ on:
       DEVICE_TREE_BRANCH:
         description: 'Device Tree Branch'
         required: true
-        default: 'porting'
+        default: 'alpha'
         type: string
       DEVICE_PATH:
         description: 'Device Path'
         required: true
         default: 'device/infinix/X6873'
-        type: string
-      COMMON_TREE_URL:
-        description: 'Common Tree URL (optional)'
-        required: false
-        type: string
-      COMMON_TREE_BRANCH:
-        description: 'Common Tree Branch'
-        required: false
-        type: string
-      COMMON_PATH:
-        description: 'Common Path'
-        required: false
         type: string
       DEVICE_NAME:
         description: 'Device Codename (must match PRODUCT_DEVICE in device.mk)'
@@ -418,25 +406,11 @@ jobs:
           echo "=== Device Tree Contents ==="
           ls -la ./$DEVICE_PATH/
 
-      # --------------------------------------------------------
-      # Step 10: Clone common tree (if specified)
-      # --------------------------------------------------------
-      - name: Clone common tree
-        if: |
-          github.event.inputs.COMMON_TREE_URL != '' &&
-          github.event.inputs.COMMON_PATH != ''
+      - name: Verify complete standalone SP02 source
         working-directory: ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-        run: |
-          COMMON_PATH="${{ github.event.inputs.COMMON_PATH }}"
-
-          echo "=== Cloning Common Tree (shallow) ==="
-          git clone --depth=1 \
-            ${{ github.event.inputs.COMMON_TREE_URL }} \
-            -b ${{ github.event.inputs.COMMON_TREE_BRANCH }} \
-            ./$COMMON_PATH
-
-          echo "=== Common Tree Contents ==="
-          ls -la ./$COMMON_PATH/ || true
+        env:
+          DEVICE_PATH: ${{ github.event.inputs.DEVICE_PATH }}
+        run: python3 -B "$DEVICE_PATH/tools/check-alpha.py"
 
       # --------------------------------------------------------
       # Step 11: Verify Device Tree
