@@ -4447,13 +4447,13 @@
       "consumer": "recovery/root/system/bin/hw/android.hardware.boot-service.mtk_recovery",
       "needed": "android.hardware.boot@1.1.so",
       "provider": "recovery/root/system/lib64/android.hardware.boot@1.1.so",
-      "source": "/system/lib64/android.hardware.boot@1.1.so"
+      "source": "/dev/block/by-name/vendor_boot_a:PLATFORM:system/lib64/android.hardware.boot@1.1.so"
     },
     {
       "consumer": "recovery/root/system/bin/hw/android.hardware.boot-service.mtk_recovery",
       "needed": "android.hardware.boot-V1-ndk.so",
       "provider": "recovery/root/system/lib64/android.hardware.boot-V1-ndk.so",
-      "source": "/system/lib64/android.hardware.boot-V1-ndk.so"
+      "source": "/dev/block/by-name/vendor_boot_a:PLATFORM:system/lib64/android.hardware.boot-V1-ndk.so"
     },
     {
       "consumer": "recovery/root/system/bin/hw/android.hardware.boot-service.mtk_recovery",
@@ -4544,7 +4544,7 @@
       "consumer": "recovery/root/system/lib64/android.hardware.boot@1.1.so",
       "needed": "android.hardware.boot@1.0.so",
       "provider": "recovery/root/system/lib64/android.hardware.boot@1.0.so",
-      "source": "/system/lib64/android.hardware.boot@1.0.so"
+      "source": "/dev/block/by-name/vendor_boot_a:PLATFORM:system/lib64/android.hardware.boot@1.0.so"
     },
     {
       "consumer": "recovery/root/system/lib64/android.hardware.boot@1.1.so",

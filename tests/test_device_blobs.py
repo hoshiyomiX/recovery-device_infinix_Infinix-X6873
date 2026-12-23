@@ -220,6 +220,57 @@ class DeviceBlobsTests(unittest.TestCase):
             self.assertEqual((root / path).read_bytes(), b'original')
             self.assertEqual((root / 'BLOB_MANIFEST.json').read_bytes(), before)
 
+    def test_conflicting_queued_provider_is_rejected_before_deduplication(self):
+        tool = self.module()
+        self.assertTrue(hasattr(tool, 'enqueue_elf'), 'selected provider guard missing')
+        queue, selected = [], {}
+        tool.enqueue_elf(queue, selected, 'system/lib64/x.so', 'PLATFORM:x.so', b'stock', False)
+        with self.assertRaisesRegex(ValueError, 'conflicting ELF provider'):
+            tool.enqueue_elf(queue, selected, 'system/lib64/x.so', '/system/lib64/x.so', b'other', False)
+        self.assertEqual(queue, [('system/lib64/x.so', 'PLATFORM:x.so', b'stock', False)])
+
+    def test_identical_queued_provider_retains_first_origin(self):
+        tool = self.module()
+        self.assertTrue(hasattr(tool, 'enqueue_elf'), 'selected provider guard missing')
+        queue, selected = [], {}
+        tool.enqueue_elf(queue, selected, 'system/lib64/x.so', 'PLATFORM:x.so', b'stock', False)
+        tool.enqueue_elf(queue, selected, 'system/lib64/x.so', '/system/lib64/x.so', b'stock', False)
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(selected['system/lib64/x.so'], ('PLATFORM:x.so', b'stock', False))
+        with self.assertRaisesRegex(ValueError, 'conflicting ELF provider'):
+            tool.enqueue_elf(queue, selected, 'system/lib64/x.so', 'PLATFORM:x.so', b'stock', True)
+
+    def test_dependency_origin_uses_selected_asset_without_mutating_input(self):
+        tool = self.module()
+        self.assertTrue(hasattr(tool, 'bind_dependency_sources'), 'selected provider origin binding missing')
+        original = [{'consumer': 'app', 'needed': 'x.so', 'provider': 'lib/x.so', 'source': '/system/x.so'},
+                    {'consumer': 'app', 'needed': 'libc.so', 'disposition': 'build-source-required'}]
+        bound = tool.bind_dependency_sources(original, {'lib/x.so': {'source': 'PLATFORM:x.so'}})
+        self.assertEqual(bound[0]['source'], 'PLATFORM:x.so')
+        self.assertEqual(original[0]['source'], '/system/x.so')
+        self.assertEqual(bound[1], original[1])
+        with self.assertRaisesRegex(ValueError, 'missing selected provider'):
+            tool.bind_dependency_sources(original, {})
+
+    def test_verify_rejects_dependency_origin_contradiction(self):
+        tool = self.module()
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            self.prepare_sync_fixture(root)
+            payload = elf_fixture(b'depends=\0')
+            path = 'recovery/root/system/lib64/x.so'
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_bytes(payload)
+            meta = {'firmware': 'fixture', 'assets': [{'path': path, 'source': 'PLATFORM:x.so',
+                'kind': 'elf', 'size': len(payload), 'sha256': tool.hashlib.sha256(payload).hexdigest()}],
+                'removed': [], 'dependencies': [{'consumer': 'app', 'needed': 'x.so',
+                'provider': path, 'source': '/system/x.so'}]}
+            (root / 'BLOB_MANIFEST.json').write_text(json.dumps(meta))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertFalse(tool.verify(root), 'contradictory provenance must fail')
+            self.assertIn('provider source mismatch', output.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

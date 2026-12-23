@@ -262,6 +262,30 @@ def vendor_boot(path):
     return dtb, fragments
 
 
+def enqueue_elf(queue, selected, dest, source, payload, vendor):
+    """Select a destination once; never discard a different candidate silently."""
+    if dest in selected:
+        _, previous, context = selected[dest]
+        if previous != payload or context != vendor:
+            raise ValueError('conflicting ELF provider: ' + dest)
+        return
+    selected[dest] = (source, payload, vendor)
+    queue.append((dest, source, payload, vendor))
+
+
+def bind_dependency_sources(links, assets):
+    result = []
+    for link in links:
+        item = dict(link)
+        if 'provider' in item:
+            provider = assets.get(item['provider'])
+            if provider is None:
+                raise ValueError('missing selected provider: ' + item['provider'])
+            item['source'] = provider['source']
+        result.append(item)
+    return result
+
+
 def collect_device(request):
     """Runs as root. Every source is a public firmware path, never caller supplied."""
     prop = lambda key: subprocess.check_output(['/system/bin/getprop', key], text=True).strip()
@@ -360,7 +384,7 @@ def collect_device(request):
                     mapped[Path(path).name] = Path(path)
         except (OSError, UnicodeError): continue
     vendor_dir = ROOT + 'vendor/lib64/'
-    queue, seen = [], set()
+    queue, seen, selected_elf = [], set(), {}
     for dest in request['elf']:
         rel = dest.removeprefix(ROOT)
         if not dest.startswith(ROOT) or '..' in PurePosixPath(rel).parts: raise ValueError('invalid blob destination')
@@ -377,7 +401,7 @@ def collect_device(request):
             continue
         if rel in platform:
             source, b = platform[rel]
-            queue.append((dest, source, b, rel.startswith('vendor/')))
+            enqueue_elf(queue, selected_elf, dest, source, b, rel.startswith('vendor/'))
             continue
         source = Path(public_elf_path(rel))
         if rel.startswith('vendor/lib64/recovery/'):
@@ -388,14 +412,14 @@ def collect_device(request):
             source = Path('/vendor/lib64/android.hardware.security.keymint-V3-ndk.so')
         if rel == 'vendor/lib64/libion.so': source = Path('/apex/com.android.vndk.v34/lib64/libion.so')
         if not source.is_file(): raise ValueError('missing live ELF provider: ' + str(source))
-        queue.append((dest, str(source), source.read_bytes(), rel.startswith('vendor/')))
+        enqueue_elf(queue, selected_elf, dest, str(source), source.read_bytes(), rel.startswith('vendor/'))
     # Stock AIDL boot-control executable exists in the public PLATFORM fragment.
     boot = 'system/bin/hw/android.hardware.boot-service.mtk_recovery'
     if boot not in platform: raise ValueError('missing stock recovery boot HAL')
     source, b = platform[boot]
-    queue.append((ROOT + boot, source, b, False))
-    queue.append((vendor_dir + 'android.hardware.gatekeeper-V1-ndk.so', '/vendor/lib64/android.hardware.gatekeeper-V1-ndk.so',
-                  Path('/vendor/lib64/android.hardware.gatekeeper-V1-ndk.so').read_bytes(), True))
+    enqueue_elf(queue, selected_elf, ROOT + boot, source, b, False)
+    enqueue_elf(queue, selected_elf, vendor_dir + 'android.hardware.gatekeeper-V1-ndk.so', '/vendor/lib64/android.hardware.gatekeeper-V1-ndk.so',
+                Path('/vendor/lib64/android.hardware.gatekeeper-V1-ndk.so').read_bytes(), True)
     while queue:
         dest, source, b, vendor = queue.pop(0)
         if dest in seen: continue
@@ -408,6 +432,11 @@ def collect_device(request):
             if not vendor and needed in SOURCE_LIBS:
                 links.append({'consumer': dest, 'needed': needed, 'disposition': 'build-source-required'})
                 continue
+            target = ROOT + 'system/lib64/' + needed
+            if not vendor and target in selected_elf:
+                origin, _, _ = selected_elf[target]
+                links.append({'consumer': dest, 'needed': needed, 'provider': target, 'source': origin})
+                continue
             dirs = ['/vendor/lib64', '/vendor/lib64/hw', '/apex/com.android.vndk.v34/lib64', '/system/lib64'] if vendor else ['/system/lib64', '/system_ext/lib64']
             provider = mapped.get(needed) if vendor else None
             if provider is None: provider = next((Path(d) / needed for d in dirs if (Path(d) / needed).is_file()), None)
@@ -415,14 +444,14 @@ def collect_device(request):
                 source, payload = platform['system/lib64/' + needed]
                 target = ROOT + 'system/lib64/' + needed
                 links.append({'consumer': dest, 'needed': needed, 'provider': target, 'source': source})
-                queue.append((target, source, payload, False))
+                enqueue_elf(queue, selected_elf, target, source, payload, False)
                 continue
             if provider is None: raise ValueError(f'no public provider for {needed} needed by {source}')
             if vendor:
                 target = vendor_dir + needed if str(provider).startswith('/vendor/') else vendor_dir + 'recovery/' + needed
             else: target = ROOT + 'system/lib64/' + needed
             links.append({'consumer': dest, 'needed': needed, 'provider': target, 'source': str(provider)})
-            queue.append((target, str(provider), provider.read_bytes(), vendor))
+            enqueue_elf(queue, selected_elf, target, str(provider), provider.read_bytes(), vendor)
     references = ['/vendor/etc/fstab.mt6897', '/vendor/etc/ueventd.rc', '/odm/etc/ueventd.rc',
         '/vendor/etc/init/trustonic.rc', '/vendor/etc/init/tee.rc',
         '/vendor/etc/init/android.hardware.gatekeeper-service.trustonic.rc',
@@ -441,7 +470,7 @@ def collect_device(request):
         if p.endswith('.rc') or p == 'system/etc/ld.config.txt':
             add('docs/stock/vendor_boot/' + p, source, b, 'config')
     meta.update({'assets': [v[1] for _, v in sorted(assets.items())], 'removed': removed,
-                 'dependencies': links, 'module_count': len(selected),
+                 'dependencies': bind_dependency_sources(links, {p: item for p, (_, item) in assets.items()}), 'module_count': len(selected),
                  'module_vermagic': sorted({v['vermagic'] for v in selected.values()})})
     return assets, meta
 
@@ -470,8 +499,14 @@ def verify(repo):
         except (OSError, ValueError) as e: failures.append(item['path'] + ': ' + str(e))
     for item in meta['removed']:
         if (repo / relative_path(item['path'])).exists(): failures.append(item['path'] + ': stale removed asset')
+    selected_assets = {item['path']: item for item in meta['assets']}
     for link in meta['dependencies']:
-        if 'provider' in link and not (repo / relative_path(link['provider'])).is_file(): failures.append(str(link))
+        if 'provider' not in link: continue
+        provider = selected_assets.get(link['provider'])
+        if provider is None or not (repo / relative_path(link['provider'])).is_file():
+            failures.append('missing selected provider: ' + link['provider'])
+        elif link.get('source') != provider['source']:
+            failures.append('provider source mismatch: ' + link['provider'])
     modules = {p.name: elf_info(p.read_bytes()) for p in (repo / ROOT / 'lib/modules').glob('*.ko')}
     try:
         modules, waivers = effective_dependencies(modules, set(meta.get('module_runtime_loaded', [])))
