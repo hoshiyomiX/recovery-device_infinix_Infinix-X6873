@@ -44,6 +44,40 @@ def final_capacity(sample):
                                   for k,v in expected.items() if k in sample)
 
 
+def soong_errors(raw):
+    pins = Path(__file__).resolve().parents[2]/'config/fox-14.1/source-pins-all.txt'
+    projects = {row.split()[0] for row in pins.read_text().splitlines() if row.strip()}
+    projects.add('device/infinix/Infinix-X6873')
+    categories = ('undefined module','missing dependencies','missing variant','already defined',
+                  'unrecognized property','unrecognized module type','does not exist','not visible',
+                  'dependency cycle','not allowed','permission denied','no space left on device',
+                  'out of memory','killed','panic:','ninja: error','bootstrap failed')
+    errors = []
+    for entry in raw.splitlines():
+        text = re.sub(r'\x1b\[[0-9;]*m','',entry[:8192].decode(errors='replace'))
+        lower = text.lower()
+        if 'warning:' in lower and 'error:' not in lower:
+            continue
+        kind = next((k for k in categories if k in lower),None)
+        if not kind and 'error:' not in lower and '***' not in text:
+            continue
+        item = {'kind':kind.replace(' ','-') if kind else 'other'}
+        dependency = re.search(r'undefined module "([A-Za-z0-9_+@./-]{1,200})"',text)
+        if dependency:
+            item['dependency_sha256'] = hashlib.sha256(dependency[1].encode()).hexdigest()
+        match = re.search(r'(?:^|\s)([a-zA-Z0-9_./+@-]{1,512}\.(?:bp|mk)):(\d{1,7}):',text)
+        if match:
+            path = Path(match[1])
+            project = next((str(p) for p in path.parents if str(p) in projects),None)
+            if project and '..' not in path.parts:
+                item.update(project=project,line=int(match[2]),file_sha256=hashlib.sha256(match[1].encode()).hexdigest())
+        if item not in errors:
+            errors.append(item)
+        if len(errors)==12:
+            break
+    return errors
+
+
 def public_report(audit, run):
     sha = run.get('sha')
     report = dict(schema=1, result='MISSING-EVIDENCE', reason='MISSING-EVIDENCE', first_failure=None,
@@ -87,6 +121,8 @@ def public_report(audit, run):
             phase = audit.get('phase') if stage=='compile' else stage
             report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
             if outcome=='failure':
+                if phase=='soong' and audit.get('soong_log'):
+                    report['soong_errors'] = soong_errors(audit['soong_log'])
                 if phase in ('preflight','lunch') and audit.get('checkpoint') in CHECKPOINTS:
                     report['checkpoint'] = audit['checkpoint']
                 reason = {'source':'SOURCE-DRIFT','preflight':'PREFLIGHT','patch':'PATCH',
@@ -139,6 +175,14 @@ def load_audit(root):
                 source_hash = hashlib.sha256(raw).hexdigest()
         except (OSError,ValueError,RecursionError,RuntimeError):
             continue
+    if audit.get('phase')=='soong':
+        log = root/'soong.log'
+        try:
+            if log.resolve()==log.absolute() and log.is_file():
+                with log.open('rb') as stream:
+                    audit['soong_log'] = stream.read(8<<20)
+        except (OSError,RuntimeError):
+            pass
     if 'source' in audit and audit.get('build',{}).get('source_lock_sha256')!=source_hash:
         audit.pop('build',None)
     return audit

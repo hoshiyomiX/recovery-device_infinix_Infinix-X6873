@@ -76,7 +76,11 @@ if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     phase() { if [[ $mode == ci-build ]]; then echo "$1" > "$X6873_AUDIT/phase"; fi; }
     mode=$2
     phase soong
-    build/soong/soong_ui.bash --make-mode nothing "${opts[@]}" >&2 || exit $?
+    if [[ $mode == ci-build ]]; then
+        build/soong/soong_ui.bash --make-mode nothing "${opts[@]}" > "$X6873_AUDIT/soong.log" 2>&1 || exit $?
+    else
+        build/soong/soong_ui.bash --make-mode nothing >&2 || exit $?
+    fi
     phase host-tools
     m host_init_verifier checkvintf assemble_vintf "${opts[@]}" >&2 || exit $?
     if [[ $2 == ci-build ]]; then

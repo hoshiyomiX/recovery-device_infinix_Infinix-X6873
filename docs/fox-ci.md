@@ -1,6 +1,10 @@
 # OrangeFox X6873: manual SP02 build
 
-**Preflight passed; build stopped during the second lunch session.**
+**Both lunch sessions passed; build stopped in Soong.**
+[Sixth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52014600055)
+on `68112ec` reached `soong` and exited 1 before host tools, graph checks or
+`mka`. The report had no Soong error details. Free disk was 29.77 GiB after failure.
+
 [Fifth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52011369858)
 on `04ad8d1` passed preflight, patch replay and the pre-Soong disk check.
 The report identified `lunch` without a substage. The pinned OrangeFox setup
@@ -88,6 +92,11 @@ and 12 GiB RAM.
 `BLOCKED-CAPACITY` reports shortfalls in bytes or inodes. `BUILD-GRAPH` means
 required flags or the staging command could not be proved before compilation.
 Check `first_failure`, `phase`, `reason` and `exit_code` before another dispatch.
+For `soong` failures, `soong_errors` lists up to 12 distinct diagnostic hints
+from the first 8 MiB of private output. Categories are fixed; match optional
+project and line against pinned sources. `file_sha256` hashes the relative path
+and `dependency_sha256` hashes the undefined module name, both without newline.
+An empty list means no recognized diagnostic, not a successful build.
 `MISSING-EVIDENCE` rejects incomplete or inconsistent receipts.
 
 `PASS-CI-BUILD` requires source counts 660 projects, 32 critical, 2 external,

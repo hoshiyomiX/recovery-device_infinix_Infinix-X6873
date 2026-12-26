@@ -10,6 +10,30 @@ from tools.ci.report import public_report, main, load_audit
 
 
 class ReportTests(unittest.TestCase):
+    def test_soong_diagnostics_are_bounded_and_private(self):
+        failed = dict(self.run_info,compile='failure',inspect='skipped')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'phase').write_text('soong\n')
+            log = root/'soong.log'
+            path = 'bootable/recovery/PRIVATE/Android.bp'
+            log.write_text('warning: PRIVATE does not exist\nFAILED: PRIVATE\n'+''.join(
+                f'\033[31merror: {path}:{i}:1: "PRIVATE" depends on undefined module "PRIVATE".\033[0m\n'
+                for i in range(1,30)))
+            audit = {**self.audit,**load_audit(root)}
+            report = public_report(audit,failed)
+            errors = report.get('soong_errors',[])
+            self.assertEqual(len(errors),12)
+            self.assertEqual(errors[0],dict(kind='undefined-module',project='bootable/recovery',line=1,
+                                           file_sha256=hashlib.sha256(path.encode()).hexdigest(),
+                                           dependency_sha256=hashlib.sha256(b'PRIVATE').hexdigest()))
+            self.assertNotIn('PRIVATE',json.dumps(report))
+            self.assertNotIn('soong_errors',public_report(dict(audit,phase='lunch'),failed))
+            self.assertNotIn('soong_errors',public_report(audit,self.run_info))
+            log.rename(root/'private')
+            log.symlink_to(root/'private')
+            self.assertNotIn('soong_errors',public_report({**self.audit,**load_audit(root)},failed))
+
     def setUp(self):
         sha = 'a'*40
         self.run_info = dict(sha=sha,run_id='42',attempt='1',prepare='success',sync='success',compile='success',inspect='success')
