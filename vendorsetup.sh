@@ -49,7 +49,7 @@ export OF_ALLOW_DISABLE_NAVBAR=0
 export OF_CLOCK_POS=1
 
 # other stuff
-export OF_QUICK_BACKUP_LIST="/boot:/data"
+export OF_QUICK_BACKUP_LIST="/data"
 export OF_ENABLE_LPTOOLS=1
 
 # number of list options before scrollbar creation

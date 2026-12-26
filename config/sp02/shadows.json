@@ -1,4 +1,14 @@
 {
+  "system/etc/init/android.hardware.boot-service.mtk_recovery.rc": {
+    "previous": "62c77cfff5d61c67f98d2a9c8a712d84af40c767d336213bae82803451c2c322",
+    "sha256": "9a5cf1e32b2b23bbb1071407ecefd648b49d082357bff1a34b77f2d0eccaf608",
+    "reason": "No BootControl service pending snapshot and BCB validation"
+  },
+  "system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml": {
+    "previous": "ca41da1135ce5128018d255b7c2589494e0f9691bdeaab8c5fdc46868c4399bc",
+    "sha256": "f30d107e15b295f734401816cf62da709a0ef8c6fd191482e6ef73cd0e5537b0",
+    "reason": "Do not advertise the disabled BootControl service"
+  },
   "system/etc/init/mtk-plpath-utils.rc": {
     "previous": "72332701e861794a45f6f7d625441c79ac55975a14ab80e2b3fa6321d53a39f4",
     "sha256": "cb7adb08c8f8a8d80534f761cce557957cc7ab49ede4ca325eb5af8dd93257ec",

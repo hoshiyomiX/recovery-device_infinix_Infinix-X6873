@@ -1,0 +1,84 @@
+diff --git a/fastboot/device/fastboot_device.cpp b/fastboot/device/fastboot_device.cpp
+index 0dc4e97640c065853e5e8dacbd08665dc2c532e4..756d0d8612d5023ea7bda2de9fe2fc803d30feaf 100644
+--- a/fastboot/device/fastboot_device.cpp
++++ b/fastboot/device/fastboot_device.cpp
+@@ -38,6 +38,7 @@
+ 
+ using std::string_literals::operator""s;
+ using android::fs_mgr::EnsurePathUnmounted;
++#include "../../../../device/infinix/Infinix-X6873/init/slot_policy.h"
+ using android::fs_mgr::Fstab;
+ using ::android::hardware::hidl_string;
+ using ::android::hardware::fastboot::V1_1::IFastboot;
+@@ -91,26 +92,12 @@ std::shared_ptr<aidl::android::hardware::fastboot::IFastboot> get_fastboot_servi
+ 
+ FastbootDevice::FastbootDevice()
+     : kCommandMap({
+-              {FB_CMD_SET_ACTIVE, SetActiveHandler},
+-              {FB_CMD_DOWNLOAD, DownloadHandler},
+               {FB_CMD_GETVAR, GetVarHandler},
+               {FB_CMD_SHUTDOWN, ShutDownHandler},
+               {FB_CMD_REBOOT, RebootHandler},
+               {FB_CMD_REBOOT_BOOTLOADER, RebootBootloaderHandler},
+-              {FB_CMD_REBOOT_FASTBOOT, RebootFastbootHandler},
+-              {FB_CMD_REBOOT_RECOVERY, RebootRecoveryHandler},
+-              {FB_CMD_ERASE, EraseHandler},
+-              {FB_CMD_FLASH, FlashHandler},
+-              {FB_CMD_CREATE_PARTITION, CreatePartitionHandler},
+-              {FB_CMD_DELETE_PARTITION, DeletePartitionHandler},
+-              {FB_CMD_RESIZE_PARTITION, ResizePartitionHandler},
+-              {FB_CMD_UPDATE_SUPER, UpdateSuperHandler},
+-              {FB_CMD_OEM, OemCmdHandler},
+-              {FB_CMD_GSI, GsiHandler},
+-              {FB_CMD_SNAPSHOT_UPDATE, SnapshotUpdateHandler},
+-              {FB_CMD_FETCH, FetchHandler},
+       }),
+-      boot_control_hal_(BootControlClient::WaitForService()),
++      boot_control_hal_(nullptr),
+       health_hal_(get_health_service()),
+       fastboot_hal_(get_fastboot_service()),
+       active_slot_("") {
+@@ -137,17 +124,8 @@ void FastbootDevice::CloseDevice() {
+ }
+ 
+ std::string FastbootDevice::GetCurrentSlot() {
+-    // Check if a set_active ccommand was issued earlier since the boot control HAL
+-    // returns the slot that is currently booted into.
+-    if (!active_slot_.empty()) {
+-        return active_slot_;
+-    }
+-    // Non-A/B devices must not have boot control HALs.
+-    if (!boot_control_hal_) {
+-        return "";
+-    }
+-    std::string suffix = boot_control_hal_->GetSuffix(boot_control_hal_->GetCurrentSlot());
+-    return suffix;
++    return fox::physical_slot(android::base::GetProperty("ro.boot.slot_suffix", ""),
++                              android::base::GetProperty("ro.boot.slot", ""));
+ }
+ 
+ BootControlClient* FastbootDevice::boot1_1() const {
+diff --git a/fastboot/device/variables.cpp b/fastboot/device/variables.cpp
+index 078bb13e3a97b174d234b6d05a4a0d189bc0a2a6..3199d5baf21f96c92d2373c04ce4755f4cd56247 100644
+--- a/fastboot/device/variables.cpp
++++ b/fastboot/device/variables.cpp
+@@ -214,7 +214,8 @@ bool GetBatterySoC(FastbootDevice* device, const std::vector<std::string>& /* ar
+ bool GetCurrentSlot(FastbootDevice* device, const std::vector<std::string>& /* args */,
+                     std::string* message) {
+     std::string suffix = device->GetCurrentSlot();
+-    *message = suffix.size() == 2 ? suffix.substr(1) : suffix;
++    if (suffix.empty()) { *message = "Unknown physical slot"; return false; }
++    *message = suffix.substr(1);
+     return true;
+ }
+ 
+@@ -222,7 +223,8 @@ bool GetSlotCount(FastbootDevice* device, const std::vector<std::string>& /* arg
+                   std::string* message) {
+     auto boot_control_hal = device->boot_control_hal();
+     if (!boot_control_hal) {
+-        *message = "0";
++        *message = "BootControl unavailable";
++        return false;
+     } else {
+         *message = std::to_string(boot_control_hal->GetNumSlots());
+     }

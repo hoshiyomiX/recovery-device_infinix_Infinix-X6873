@@ -26,6 +26,24 @@
       "sha256": "ae1667b3a2643dfaff285781bf4ec258febeb374dbf9120c22b604e2cdf03518",
       "after_diff": "5162f5556766341bbef93b507174620bd7a38d5b8672e05728736872d6f9daa0",
       "purpose": "Require live AIDL services, successful transport and authorization; existing metadata only"
+    },
+    {
+      "project": "bootable/recovery",
+      "base_head": "1d941746141f319e931c7b291fbb0f789f6f5a55",
+      "before_diff": "9cfdb6aaafd00f924a07a3c4d80afed533e96d6ae7b7c82c3c92e3b7e568936d",
+      "file": "bootable_recovery/0003-active-slot.patch",
+      "sha256": "b4be1f9055098b20d84db29a93628f2cd4029219302c6bc98203e3c8887f05c1",
+      "after_diff": "fe77c1a08636cd4a46ac53434492718fc1e1fe6c1dd1d99f35fddfa0415b06c5",
+      "purpose": "Physical slot display only; block raw and untrusted install paths pending snapshot proof"
+    },
+    {
+      "project": "system/core",
+      "base_head": "e0d64d1f938a62371189d65663bf59708538ee7d",
+      "before_diff": "f2cd7361eb062b6b7c466b451cfbc50d075ae4076ae3eca07c1a67a3bc6e1aee",
+      "file": "system_core/0002-fastboot-slot.patch",
+      "sha256": "36aedb81f4974c35ae00072ce11b0c10629d861a67c161af7f421b692eb3c3e0",
+      "after_diff": "b0867b824516277ab2d6d88db07856231b4bae7e8ba53ae52f4a59d2099703ba",
+      "purpose": "Restrict fastbootd dispatch to queries, shutdown and ordinary or bootloader reboot"
     }
   ],
   "omitted": {

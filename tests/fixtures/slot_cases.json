@@ -1,0 +1,20 @@
+[
+  ["_a","a","active","_a",true],
+  ["_a","","_a","_a",true],
+  ["_b","b","active","_b",true],
+  ["_b","","_b","_b",true],
+  ["_a","a","_b","_a",false],
+  ["_b","b","_a","_b",false],
+  ["_b","b","both","_b",false],
+  ["_a","a","both","_a",false],
+  ["_a","b","active","_a",false],
+  ["_b","a","active","_b",false],
+  ["","a","active","_a",false],
+  ["_c","","active","_c",false],
+  ["_a","a","","_a",false],
+  ["_a","a","_a,_a","_a",false],
+  ["_a","a","active","_b",false],
+  ["_a","a","active","_a/../boot_b",false],
+  ["_a","a","ors","_a",false],
+  ["_a","a","repack","_a",false]
+]

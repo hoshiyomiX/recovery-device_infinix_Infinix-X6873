@@ -1,0 +1,365 @@
+diff --git a/gui/action.cpp b/gui/action.cpp
+index 293dd164a6be8018dffd643e0b510778552e643e..87345e31842aa35ecaa51a4a78e38ed719be04d5 100755
+--- a/gui/action.cpp
++++ b/gui/action.cpp
+@@ -1474,6 +1474,8 @@ int GUIAction::ozip_decrypt(string zip_path)
+ 
+ int GUIAction::flash(std::string arg)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+   int i, ret_val = 0, wipe_cache = 0;
+ 
+   // We're going to jump to this page first, like a loading page
+@@ -2023,6 +2025,8 @@ int GUIAction::killterminal(std::string arg __unused)
+ 
+ int GUIAction::reinjecttwrp(std::string arg __unused)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+   int op_status = 0;
+   operation_start("ReinjectTWRP");
+   gui_msg("injecttwrp=Injecting TWRP into boot image...");
+@@ -2154,7 +2158,6 @@ int GUIAction::adbsideload(std::string arg __unused)
+ 		}
+ 		TWFunc::Fox_Property_Set("ctl.start", "adbd");
+ 		TWFunc::Toggle_MTP(mtp_was_enabled);
+-		reinject_after_flash();
+ 		operation_end(ret);
+ 	}
+ 	return 0;
+@@ -2372,6 +2375,8 @@ int GUIAction::stopmtp(std::string arg __unused)
+ 
+ int GUIAction::flashimage(std::string arg __unused)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+   int op_status = 0;
+   bool flag = true;
+ 
+@@ -2550,6 +2555,8 @@ int GUIAction::togglebacklight(std::string arg __unused)
+ 
+ int GUIAction::setbootslot(std::string arg)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+ 	operation_start("Set Boot Slot");
+ 	if (!simulate) {
+ 		if (PartitionManager.Find_Partition_By_Path("/vendor")) {
+@@ -2745,6 +2752,8 @@ int GUIAction::adb(std::string arg)
+ 
+ int GUIAction::repackimage(std::string arg __unused)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+ 	int op_status = 1;
+ 	twrpRepacker repacker;
+ 
+@@ -2772,6 +2781,8 @@ exit:
+ 
+ int GUIAction::reflashtwrp(std::string arg __unused)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+ 	int op_status = 1;
+ 	twrpRepacker repacker;
+ 
+diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
+index ede99946bf096fcddfb2285fed32cb4e148b1f3e..d6a19d241ea310c733a23d2dc1591b0cb201167d 100755
+--- a/openrecoveryscript.cpp
++++ b/openrecoveryscript.cpp
+@@ -104,6 +104,8 @@ int OpenRecoveryScript::copy_script_file(string filename) {
+ }
+ 
+ int OpenRecoveryScript::run_script_file(void) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 1;
+ 	int ret_val = 0, cindex, line_len, i, remove_nl, install_cmd = 0, sideload = 0, tmp_tmp = 0;
+ 	char script_line[SCRIPT_COMMAND_SIZE], command[SCRIPT_COMMAND_SIZE],
+ 	     value[SCRIPT_COMMAND_SIZE], mount[SCRIPT_COMMAND_SIZE],
+diff --git a/partition.cpp b/partition.cpp
+index e899254f661d658e032ed26692e3233a8562514f..3234875ee868802dc87b3e36480860a483dd95d7 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -2931,6 +2931,8 @@ bool TWPartition::Backup_Tar(PartitionSettings *part_settings, pid_t *tar_fork_p
+ }
+ 
+ bool TWPartition::Backup_Image(PartitionSettings *part_settings) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Full_FileName, adb_file_name;
+ 
+   	if (DataManager::GetIntValue(FOX_RUN_SURVIVAL_BACKUP) != 1) {
+@@ -2964,6 +2966,8 @@ bool TWPartition::Backup_Image(PartitionSettings *part_settings) {
+ }
+ 
+ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	unsigned long long RW_Block_Size, Remain = Backup_Size;
+ 	int src_fd = -1, dest_fd = -1;
+ 	ssize_t bs;
+@@ -3064,6 +3068,8 @@ exit:
+ }
+ 
+ bool TWPartition::Backup_Dump_Image(PartitionSettings *part_settings) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Full_FileName, Command;
+ 
+   	if (DataManager::GetIntValue(FOX_RUN_SURVIVAL_BACKUP) != 1) {
+@@ -3210,6 +3216,8 @@ bool TWPartition::Restore_Tar(PartitionSettings *part_settings) {
+ }
+ 
+ bool TWPartition::Restore_Image(PartitionSettings *part_settings) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Full_FileName;
+ 	string Restore_File_System = Get_Restore_File_System(part_settings);
+ 
+@@ -3503,6 +3511,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
+ }
+ 
+ bool TWPartition::Flash_Image(PartitionSettings *part_settings) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Restore_File_System, full_filename;
+ 
+ 	full_filename = part_settings->Backup_Folder + "/" + Backup_FileName;
+@@ -3563,6 +3573,8 @@ bool TWPartition::Is_Sparse_Image(const string& Filename) {
+ }
+ 
+ bool TWPartition::Flash_Sparse_Image(const string& Filename) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Command;
+ 
+ #ifdef TW_ENABLE_BLKDISCARD
+@@ -3578,6 +3590,8 @@ bool TWPartition::Flash_Sparse_Image(const string& Filename) {
+ }
+ 
+ bool TWPartition::Flash_Image_FI(const string& Filename, ProgressTracking *progress) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	string Command;
+ 	unsigned long long file_size;
+ 
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 556dff268fbd15e58431578fc4f926fe0a27d6d3..7c1f659fa2fef0ccf6e1e36d3718dda0aca42aff 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -20,6 +20,7 @@
+ */
+ 
+ #include <stdio.h>
++#include "../../device/infinix/Infinix-X6873/init/slot_policy.h"
+ #include <android/binder_manager.h>
+ #include <chrono>
+ #include <thread>
+@@ -147,15 +148,8 @@ TWPartitionManager::TWPartitionManager(void) {
+ 	uevent_pfd.fd = -1;
+ 	stop_backup.set_value(0);
+ #ifdef AB_OTA_UPDATER
+-	char slot_suffix[PROPERTY_VALUE_MAX];
+-	property_get("ro.boot.slot_suffix", slot_suffix, "error");
+-	if (strcmp(slot_suffix, "error") == 0)
+-		property_get("ro.boot.slot", slot_suffix, "error");
+-	Active_Slot_Display = "";
+-	if (strcmp(slot_suffix, "_a") == 0 || strcmp(slot_suffix, "a") == 0)
+-		Set_Active_Slot("A");
+-	else
+-		Set_Active_Slot("B");
++	const auto physical = Get_Active_Slot_Suffix();
++	Active_Slot_Display = physical == "_a" ? "A" : physical == "_b" ? "B" : "";
+ #endif
+ }
+ 
+@@ -1258,6 +1252,8 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+ 	PartitionSettings part_settings;
+ 	int partition_count = 0, disable_free_space_check = 0, skip_digest = 0;
+ 	string Backup_Name, Backup_List, backup_path;
++	DataManager::GetValue("tw_backup_list", Backup_List);
++	if (Backup_List != "/data;") return 0;
+ 	unsigned long long total_bytes = 0, free_space = 0;
+ 	TWPartition* storage = NULL;
+ 	struct tm *t;
+@@ -1304,7 +1300,6 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+ 	LOGINFO("Backup_Folder is: '%s'\n", part_settings.Backup_Folder.c_str());
+ 
+ 	LOGINFO("Calculating backup details...\n");
+-	DataManager::GetValue("tw_backup_list", Backup_List);
+ 	LOGINFO("Backup_List: %s\n", Backup_List.c_str());
+ 	if (!Backup_List.empty()) {
+ 		end_pos = Backup_List.find(";", start_pos);
+@@ -1533,6 +1528,8 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+ 	time_t rStart, rStop;
+ 	time(&rStart);
+ 	string Restore_List, restore_path;
++	DataManager::GetValue("tw_restore_selected", Restore_List);
++	if (Restore_List != "/data;") return 0;
+ 	size_t start_pos = 0, end_pos;
+ 
+ 	part_settings.Backup_Folder = Restore_Name;
+@@ -1557,7 +1554,6 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+ 		gui_msg("skip_digest=Skipping Digest check based on user setting.");
+ 	}
+ 	gui_msg("calc_restore=Calculating restore details...");
+-	DataManager::GetValue("tw_restore_selected", Restore_List);
+ 
+ 	if (!Restore_List.empty()) {
+ 		end_pos = Restore_List.find(";", start_pos);
+@@ -3351,6 +3347,8 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+ }
+ 
+ bool TWPartitionManager::Flash_Image(string& path, string& filename) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	twrpRepacker repacker;
+ 	int partition_count = 0;
+ 	TWPartition* flash_part = NULL;
+@@ -3696,58 +3694,12 @@ void TWPartitionManager::Remove_Partition_By_Path(string Path) {
+ 	}
+ }
+ 
+-void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+-	LOGINFO("Overriding slot to '%s'\n", Slot.c_str());
+-	Active_Slot_Display = Slot;
+-	DataManager::SetValue("tw_active_slot", Slot);
+-	PartitionManager.Update_System_Details();
++void TWPartitionManager::Override_Active_Slot(const string&) {
++	LOGERR("Slot override disabled on X6873\n");
+ }
+ 
+-void TWPartitionManager::Set_Active_Slot(const string& Slot) {
+-	if (Slot != "A" && Slot != "B") {
+-		LOGERR("Set_Active_Slot invalid slot '%s'\n", Slot.c_str());
+-		return;
+-	}
+-	if (Active_Slot_Display == Slot)
+-		return;
+-	LOGINFO("Setting active slot %s\n", Slot.c_str());
+-#ifdef AB_OTA_UPDATER
+-	if (!Active_Slot_Display.empty()) {
+-	#ifdef OF_USE_AIDL_BOOT_CONTROL
+-		const auto module = BootControlClient::WaitForService();
+-		if (module == nullptr) {
+-			LOGERR("Error getting bootctrl module.\n");
+-		} else {
+-			int32_t slot_number = 0;
+-			if (Slot == "B")
+-				slot_number = 1;
+-			CommandResult result = module->SetActiveBootSlot(slot_number);
+-			if (!result.success)
+-				gui_msg(Msg(msg::kError, "unable_set_boot_slot=Error changing bootloader boot slot to {1}")(Slot));
+-		}
+-	#else // OF_USE_AIDL_BOOT_CONTROL
+-		android::sp<IBootControl> module = IBootControl::getService();
+-		if (module == nullptr) {
+-			LOGERR("Error getting bootctrl module.\n");
+-		} else {
+-			uint32_t slot_number = 0;
+-			if (Slot == "B")
+-				slot_number = 1;
+-			CommandResult result;
+-			auto ret = module->setActiveBootSlot(slot_number, [&result]
+-					(const CommandResult &cb_result) { result = cb_result; });
+-			if (!ret.isOk() || !result.success)
+-				gui_msg(Msg(msg::kError, "unable_set_boot_slot=Error changing bootloader boot slot to {1}")(Slot));
+-		}
+-	#endif // OF_USE_AIDL_BOOT_CONTROL
+-		DataManager::SetValue("tw_active_slot", Slot); // Doing this outside of this if block may result in a seg fault because the DataManager may not be ready yet
+-	}
+-#else
+-	LOGERR("Boot slot feature not present\n");
+-#endif
+-	Active_Slot_Display = Slot;
+-	if (Fstab_Processed())
+-		Update_System_Details();
++void TWPartitionManager::Set_Active_Slot(const string&) {
++	LOGERR("Slot switching disabled on X6873\n");
+ }
+ 
+ string TWPartitionManager::Get_Internal_Storage_Path() {
+@@ -3758,9 +3710,8 @@ string TWPartitionManager::Get_Internal_Storage_Path() {
+ }
+ 
+ string TWPartitionManager::Get_Active_Slot_Suffix() {
+-	if (Active_Slot_Display == "A")
+-		return "_a";
+-	return "_b";
++	return fox::physical_slot(android::base::GetProperty("ro.boot.slot_suffix", ""),
++	                          android::base::GetProperty("ro.boot.slot", ""));
+ }
+ string TWPartitionManager::Get_Active_Slot_Display() {
+ 	return Active_Slot_Display;
+@@ -3974,6 +3925,8 @@ void TWPartitionManager::Coldboot() {
+ 
+ int TWPartitionManager::Run_OTA_Survival_Backup(bool adbbackup)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 0;
+ #ifdef FOX_VANILLA_BUILD
+    LOGINFO("- OrangeFox: DEBUG: skipping the OTA_BAK process...\n");
+    return 0;
+@@ -4267,6 +4220,8 @@ bool TWPartitionManager::Flash_Repacked_Image(string & path,
+ 					      string & filename,
+ 					      bool recovery)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+   int partition_count = 0;
+   TWPartition *flash_part = NULL;
+   string Flash_List;
+@@ -4351,6 +4306,8 @@ bool TWPartitionManager::Flash_Repacked_Image(string & path,
+ 
+ int TWPartitionManager::Run_OTA_Survival_Restore(const string & Restore_Name)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return 0;
+ #ifdef FOX_VANILLA_BUILD
+    LOGINFO("- OrangeFox: DEBUG: skipping the OTA_RES process...\n");
+    return 0;
+diff --git a/twrpRepacker.cpp b/twrpRepacker.cpp
+index 3bac38349f8c764c0595deb068dff4cb20546462..af86a59031f3fd5eb4a57ba5b14af9e336b5823d 100755
+--- a/twrpRepacker.cpp
++++ b/twrpRepacker.cpp
+@@ -37,6 +37,8 @@ bool twrpRepacker::Prepare_Empty_Folder(const std::string& Folder) {
+ 
+ bool twrpRepacker::Backup_Image_For_Repack(TWPartition* Part, const std::string& Temp_Folder_Destination,
+ 										 const bool Create_Backup, const std::string& Backup_Name) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	if (!Part) {
+ 		LOGERR("Partition was null!\n");
+ 		return false;
+@@ -126,6 +128,8 @@ static bool is_AB_for_repacker() {
+ }
+ 
+ bool twrpRepacker::Repack_Image_And_Flash(const std::string& Target_Image, const struct Repack_Options_struct& Repack_Options) {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ 	if (!TWFunc::Path_Exists(TWFunc::Get_MagiskBoot())) {
+ 		LOGERR("Image repacking tool not present in this TWRP build!");
+ 		return false;
+@@ -322,6 +326,8 @@ bool twrpRepacker::Repack_Image_And_Flash(const std::string& Target_Image, const
+ }
+ 
+ bool twrpRepacker::Flash_Current_Twrp() {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return false;
+ #ifndef OF_RECOVERY_AB_FULL_REFLASH_RAMDISK
+ 	// A/B with dedicated recovery partition
+ 	std::string slot = android::base::GetProperty("ro.boot.slot_suffix", "");
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index 3691a2f10e14b2ab3bdee4a4f26ce6ee417c42ce..bc8d8fdbfb514da84d3682dc2d7bbe21875febff 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -284,6 +284,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+ 
+ int TWinstall_zip(const char *path, int *wipe_cache, bool check_for_digest)
+ {
++	// X6873: blocked pending BootControl and snapshot proof.
++	return INSTALL_CORRUPT;
+   int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0, unmount_vendor = 1;
+   bool run_rom_scripts = false;
+ 
