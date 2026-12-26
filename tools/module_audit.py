@@ -1,5 +1,5 @@
 """Offline SP02 module-to-module evidence, not a kernel ABI or staging approval."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 import struct
@@ -49,6 +49,28 @@ def check_edge(symbol, expected, provider, exports):
     require(expected is not None and exports == [(provider, expected)], 'provider or CRC: '+symbol)
 
 
+def archive_edges(modules, providers, selected):
+    versions_seen, vermagic = {}, Counter()
+    dependencies = defaultdict(set)
+    matched = {}
+    for consumer, (info, versions, imports) in modules.items():
+        vermagic[info['vermagic']] += 1
+        require('module_layout' in versions, 'module_layout '+consumer)
+        for symbol, crc in versions.items():
+            require(versions_seen.setdefault(symbol, crc) == crc, 'inconsistent CRC '+symbol)
+        for symbol in imports:
+            if not providers.get(symbol):
+                continue  # Kernel and external imports need independent evidence.
+            provider = providers[symbol][0][0]
+            check_edge(symbol, versions.get(symbol), provider, providers[symbol])
+            require(consumer not in selected or provider in selected,
+                    'quarantine dependency '+consumer+' -> '+provider)
+            dependencies[consumer].add(provider)
+            matched[consumer, symbol] = provider
+    return matched, dependencies, dict(archive_edges=len(matched), vermagic=dict(vermagic),
+                                       versioned_symbols=len(versions_seen))
+
+
 def audit():
     root = ROOT/'payload/sp02'
     assets = load_assets(root)
@@ -56,6 +78,7 @@ def audit():
     validate_ledger(ledger, assets)
     evidence = json.loads((ROOT/'config/sp02/module-evidence.json').read_bytes())
     modules, providers = {}, defaultdict(list)
+    selected = set()
     platform = 0
     for row in ledger['assets']:
         path = row['path']
@@ -67,6 +90,8 @@ def audit():
         name = info['name']
         require(name not in modules, 'duplicate '+name)
         modules[name] = info, versions, imports
+        if row['disposition'] in ('platform','install'):
+            selected.add(name)
         platform += row['disposition'] == 'platform'
         for symbol, crc in exports.items():
             providers[symbol].append((name, crc))
@@ -75,9 +100,9 @@ def audit():
             for dep in info.get('depends', '').split(',') if dep and dep.replace('-', '_') not in modules}
     edges = evidence['observations']
     require(len(edges) == 6 and gaps == {(e['consumer'], e['declared']) for e in edges}, 'observed gaps')
-    missing, weak, matched = set(), [], {}
+    missing, weak, external_consumers = set(), [], set()
     external_crc = {}
-    dependencies = defaultdict(set)
+    matches, dependencies, summary = archive_edges(modules, providers, selected)
     for edge in edges:
         consumer, provider = edge['consumer'], edge['provider']
         _, versions, imports = modules[consumer]
@@ -87,6 +112,8 @@ def audit():
                 require(imports.get(symbol) == 'weak' and not providers[symbol], 'weak import: '+symbol)
                 weak.append(symbol)
             elif provider not in modules:
+                require(consumer not in selected, 'external provider for '+consumer)
+                external_consumers.add(consumer)
                 require(provider in evidence['external'] and imports.get(symbol) == 'strong'
                         and not providers[symbol], 'external import: '+symbol)
                 observed = evidence['external_crc'][provider][symbol]
@@ -96,16 +123,10 @@ def audit():
             else:
                 require(imports.get(symbol) == 'strong', symbol)
                 check_edge(symbol, versions.get(symbol), provider, providers[symbol])
-    # Derive edges from real imports rather than substituting module names.
-    for consumer in {e['consumer'] for e in edges} | {'focaltech_ft3683g'}:
-        _, versions, imports = modules[consumer]
-        for symbol in imports:
-            if providers[symbol]:
-                provider = providers[symbol][0][0]
-                check_edge(symbol, versions.get(symbol), provider, providers[symbol])
-                dependencies[consumer].add(provider)
-                matched[symbol] = provider
+    observed = {e['consumer'] for e in edges} | {'focaltech_ft3683g'}
+    matched = {symbol:p for (consumer,symbol),p in matches.items() if consumer in observed}
     return dict(platform=platform, missing_providers=sorted(missing), weak_unresolved=weak,
+                quarantined_external_consumers=sorted(external_consumers), **summary,
                 matched=matched, external_crc=external_crc,
                 dependencies={k:sorted(v) for k,v in dependencies.items()})
 

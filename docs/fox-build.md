@@ -63,6 +63,16 @@ recorded Android provider observations only; those providers are absent from
 the archive. Kernel exports, firmware requests and recovery loading need
 separate evidence. The weak import does not establish an opsMediator provider.
 
+`archive_edges` counts 2,003 consumer/import pairs with an archived export
+across 297 modules. The 3,694 distinct version records agree across consumers.
+`matched` remains the smaller set for the six exceptions and FocalTech.
+Staging rejects any selected module that needs an archived, quarantined
+provider. The two consumers relying on external observations (`imgsensor` and
+`tran_audio_typec`) must remain outside the selected set. Only the quarantined
+`zsmalloc.ko` has the `ga8b0b542991e-ab15601211` vermagic; the other 296
+have `g96f885be21ae`. CRC agreement within the archive cannot establish
+compatibility with the target kernel.
+
 ### T5 local touch staging
 
 `python3 -B tools/stage_recovery.py --check --stock "$STOCK"` needs GNU or

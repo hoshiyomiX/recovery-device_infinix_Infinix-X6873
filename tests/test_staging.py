@@ -153,6 +153,10 @@ all:
         from tools.module_audit import audit
         report = audit()
         self.assertEqual(report['platform'], 244)
+        self.assertEqual(report.get('archive_edges'), 2003)
+        self.assertEqual(report['versioned_symbols'], 3694)
+        self.assertEqual(report['quarantined_external_consumers'], ['imgsensor','tran_audio_typec'])
+        self.assertEqual(sorted(report['vermagic'].values()), [1,296])
         self.assertEqual(report['missing_providers'], ['mt6368_accdet', 'mtk_ccu'])
         self.assertEqual(report['external_crc']['mtk_ccu_rproc_ipc_send'], '0x30f71cfb')
         self.assertIn('ufs_mtk_rpmb_get_raw_dev', report['matched'])
@@ -167,3 +171,12 @@ all:
         for exports in [[], [('other', 42)], [('provider', 43)], [('provider', 42), ('other', 42)]]:
             with self.assertRaises(ValueError):
                 check_edge('symbol', 42, 'provider', exports)
+
+    def test_quarantined_provider_cannot_supply_recovery(self):
+        from tools import module_audit
+        modules = {'touch': ({'vermagic':'test'}, {'module_layout':1,'probe':42}, {'probe':'strong'})}
+        with self.assertRaisesRegex(ValueError, 'quarantine'):
+            module_audit.archive_edges(modules, {'probe':[('camera',42)]}, {'touch'})
+        modules['camera'] = ({'vermagic':'test'}, {'module_layout':2}, {})
+        with self.assertRaisesRegex(ValueError, 'module_layout'):
+            module_audit.archive_edges(modules, {'probe':[('camera',42)]}, {'touch','camera'})
