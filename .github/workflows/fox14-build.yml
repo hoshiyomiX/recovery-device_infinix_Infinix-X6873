@@ -1,0 +1,14 @@
+name: OrangeFox X6873
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    name: BOOTSTRAP-ONLY
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo '::error::Registration only. Select x6873/fox14-sp02 under Use workflow from to build OrangeFox X6873.'
+          exit 1
