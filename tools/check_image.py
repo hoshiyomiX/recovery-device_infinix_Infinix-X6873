@@ -86,6 +86,75 @@ def inspect_intermediate(data):
     return parse_intermediate(data)[0]
 
 
+def bound_entries(built, record):
+    require(built.name=='vendor_boot.img' and built.resolve()==built.absolute() and built.is_file()
+            and built.stat().st_size<=64<<20, 'intermediate path')
+    data = built.read_bytes()
+    rows, fragment = parse_intermediate(data)
+    entries = {r['path']:r for r in rows}
+    recovery = entries['system/bin/recovery']
+    require(recovery['type']=='file' and recovery['size'] and recovery['mode'] & 0o111, 'recovery executable')
+    hashes = dict(intermediate_sha256=digest(data),fragment_sha256=digest(fragment),
+                  ramdisk_sha256=digest(legacy_lz4(fragment)),recovery_sha256=recovery['sha256'])
+    require(all(record[k]==v for k,v in hashes.items()), 'intermediate digests')
+    return entries, hashes
+
+
+def verify_intermediate(built,record):
+    try:
+        bound_entries(built,record)
+    except (OSError,ValueError,KeyError,struct.error) as error:
+        return [str(error)]
+    return []
+
+
+def check_owners(entries,owners,plan):
+    require(owners==[{k:v for k,v in item.items() if k!='data'} for item in plan],'owner receipt')
+    require({p for p in entries if p.endswith('.ko')}==
+            {r['destination'] for r in plan if r['destination'].endswith('.ko')},'module inventory')
+    for row in plan:
+        entry = entries.get(row['destination'],{})
+        require(entry.get('type')=='file' and entry['mode']==stat.S_IFREG|row['mode'] and
+                all(entry[k]==row[k] for k in ('uid','gid','sha256')), 'staged file')
+
+
+def inspect_ci(built,audit):
+    from tools.ci import build
+    from tools.stage_recovery import indexed_plan
+    from tools import fox_source as fox
+    top = ROOT.parents[2]
+    out = top/build.PRODUCT
+    require(built==out/'vendor_boot.img' and audit==top.parent/'audit','CI paths')
+    record = json.loads(build.read(audit/'build.json'))
+    entries, hashes = bound_entries(built,record)
+    sha = fox.git(ROOT,'rev-parse','HEAD').decode().strip()
+    require(record['device_commit']==sha and record['status']=='COMPILED-UNREVIEWED' and
+            record['device']=='X6873' and record['stock_input']=='index','build identity')
+    build.check_source_receipt(audit,sha)
+    fox.check_preflight(audit/'source.json',audit/'ci-preflight/source.sha256')
+    for key,path in [('source_lock',audit/'source.json'),('series',build.SERIES),('graph',audit/'graph.json'),
+                     ('owners',audit/'owners.json'),('recovery',out/'recovery/root/system/bin/recovery')]:
+        require(record[key+'_sha256']==digest(build.read(path)),key)
+    diffs = fox.load_locks(fox.LOCKS)[2]
+    diffs.update(json.loads(build.read(audit/'verified.json')))
+    require(record['postimages']==diffs and build.read(audit/'verified.json')==build.read(audit/'postimages.json')
+            and record['lunch_sha256']==build.read(audit/'lunch.sha256').decode().split()[0], 'patch or lunch')
+    receipt = json.loads(build.read(audit/'owners.json'))
+    require(receipt['stock_input']=='index' and all(receipt[k]==record[k]==PINS[k]
+            for k in ('platform_index_sha256','install_plan_sha256')),'staging pins')
+    check_owners(entries,receipt['owners'],indexed_plan())
+    require(not {'lib/modules/modules.load','lib/modules/modules.softdep','first_stage_ramdisk/fstab.mt6897'}
+            .intersection(entries),'PLATFORM duplicate')
+    for path,rule in json.loads((CONFIG/'shadows.json').read_bytes()).items():
+        require(entries[path]['type']=='file' and entries[path]['sha256']==rule['sha256'],'shadow')
+    flags = 'system/etc/twrp.flags'
+    require(entries[flags]['sha256']==digest(build.read(ROOT/'recovery/root'/flags)), 'flags')
+    result = dict(result='PASS-CI-BUILD',device_sha=sha,stock_input='index',effective_image='NOT-RUN',
+                  hardware='NOT-RUN',**hashes)
+    build.save(audit/'inspection.json',result)
+    return result
+
+
 def merge_entries(platform, recovery, ledger):
     merged, used = {}, set()
     for layer in (platform,recovery):
@@ -207,9 +276,17 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--review',action='store_true')
     mode.add_argument('--strict',action='store_true')
+    mode.add_argument('--intermediate',action='store_true')
     for key in ('stock','built','audit','final'):
-        parser.add_argument('--'+key,type=Path,required=key!='final')
+        parser.add_argument('--'+key,type=Path,required=key in ('built','audit'))
     args = parser.parse_args()
+    if args.intermediate:
+        if args.stock or args.final:
+            parser.error('intermediate inspection does not accept stock or final')
+        print(inspect_ci(args.built,args.audit)['result'])
+        raise SystemExit(0)
+    if not args.stock:
+        parser.error('private stock required')
     if args.strict:
         raise SystemExit('\n'.join(verify_image(args.stock,args.built,args.final)))
     try:

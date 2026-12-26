@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import struct
 import unittest
+import tempfile
 from test_stock_image import member
 from tools.stock_image import cpio_entries
 
@@ -13,11 +14,11 @@ def fragment(body):
     return bytes.fromhex('02214c18') + struct.pack('<I', len(block)) + block
 
 
-def intermediate(platform=b'', types=(1,2), dtb=0):
+def intermediate(platform=b'', types=(1,2), dtb=0, recovery=None):
     header = bytearray(4096)
     trailer = member(b'TRAILER!!!')
     p = fragment(platform+trailer)
-    r = fragment(member(b'init',data=b'fox')+trailer)
+    r = fragment((recovery or member(b'init',data=b'fox'))+trailer)
     struct.pack_into('<8s5I',header,0,b'VNDRBOOT',4,4096,0,0,len(p+r))
     struct.pack_into('<IIQIIII',header,2096,2128,dtb,0,216,2,108,0)
     table = struct.pack('<III32s64s',len(p),0,types[0],b'',b'')
@@ -26,6 +27,42 @@ def intermediate(platform=b'', types=(1,2), dtb=0):
 
 
 class ImageTests(unittest.TestCase):
+    def test_intermediate_binding(self):
+        from tools.check_image import verify_intermediate
+        from tools.stock_image import digest
+        raw = member(b'system/bin/recovery',0o100755,b'fox')
+        data = intermediate(recovery=raw)
+        cpio = raw+member(b'TRAILER!!!')
+        record = dict(intermediate_sha256=digest(data),ramdisk_sha256=digest(cpio),
+                      fragment_sha256=digest(fragment(cpio)),recovery_sha256=digest(b'fox'))
+        with tempfile.TemporaryDirectory() as tmp:
+            built = Path(tmp)/'vendor_boot.img'
+            built.write_bytes(data)
+            self.assertEqual(verify_intermediate(built,record),[])
+            for key in record:
+                self.assertTrue(verify_intermediate(built,{**record,key:'0'*64}))
+            other = built.rename(built.with_name('wrong.img'))
+            built.symlink_to(other)
+            self.assertTrue(verify_intermediate(built,record))
+            self.assertTrue(verify_intermediate(other,record))
+
+    def test_owners_must_match_cpio(self):
+        from tools.check_image import check_owners
+        from tools.stage_recovery import indexed_plan
+        plan = indexed_plan()
+        owners = [{k:v for k,v in row.items() if k!='data'} for row in plan]
+        entries = {r['destination']:dict(type='file',mode=0o100644,uid=0,gid=0,sha256=r['sha256']) for r in plan}
+        check_owners(entries,owners,plan)
+        for bad in [owners[:-1], [dict(owners[0],owner='foreign')]+owners[1:]]:
+            with self.assertRaises(ValueError):
+                check_owners(entries,bad,plan)
+        name = owners[0]['destination']
+        for change in [dict(uid=1),dict(mode=0o100755),dict(sha256='0'*64)]:
+            with self.assertRaises(ValueError):
+                check_owners({**entries,name:dict(entries[name],**change)},owners,plan)
+        with self.assertRaises(ValueError):
+            check_owners({**entries,'lib/modules/extra.ko':{}},owners,plan)
+
     def test_effective_service_and_link_checks(self):
         from tools.check_image import effective_errors
         def check(service, target=b'system/etc'):
