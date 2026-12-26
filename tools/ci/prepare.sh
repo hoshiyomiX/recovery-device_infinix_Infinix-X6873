@@ -12,7 +12,7 @@ if [[ $phase == build ]]; then
     required+=(python3 rsync file gperf build-essential gcc-multilib g++-multilib flex bison bc zip unzip
                lz4 cpio libxml2-utils xsltproc zlib1g-dev lib32z1-dev libncurses-dev libssl-dev liblz4-dev libelf-dev kmod)
 fi
-python3 -B tools/ci/runner.py "$work" --phase "$phase" --sample before-setup
+python3 -B tools/ci/runner.py "$work" --phase "${phase/build/setup}" --sample before-setup
 trap 'echo MISSING-DEPENDENCY > "$work/audit/reason"' EXIT
 packages=()
 for pkg in "${required[@]}"; do

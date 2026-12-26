@@ -2,6 +2,7 @@
 import json
 import os
 import argparse
+import subprocess
 from pathlib import Path
 
 
@@ -29,13 +30,47 @@ def effective_limits(cg, cpu, ram):
 
 
 def budget(sample, phase):
-    disk, inodes, ram = {'source':(36,700000,6), 'build':(60,1000000,12),
+    # Run 51940928383 consumed 86,957,400,064 bytes during sync (~81 GiB).
+    disk, inodes, ram = {'source':(36,700000,6), 'setup':(60,1000000,12), 'build':(81+28,1000000,12),
                          'probe':(60,1000000,12), 'post-sync':(28,300000,12)}[phase]
     limits = dict(free_bytes=disk << 30, free_inodes=inodes, ram_bytes=ram << 30)
     missing = [key for key, value in limits.items() if sample[key] < value]
     return dict(ok=not missing, reason=missing, required_bytes=disk << 30,
                 limits=limits, gap={k:limits[k]-sample[k] for k in missing},
                 jobs=max(1, min(sample['cpu'], 4, ((sample['ram_bytes'] >> 30)-3)//3)))
+
+
+UNUSED_TOOLS = tuple(map(Path,('/usr/share/dotnet','/opt/ghc','/usr/local/lib/android/sdk')))
+
+
+def safe_tree(root, path, mounts):
+    return (path.is_dir() and path.resolve()==path and path.stat().st_dev==root.stat().st_dev
+            and not path.is_mount() and not any(m.is_relative_to(path) for m in mounts))
+
+
+def release_tool(root, path):
+    if path not in UNUSED_TOOLS:
+        return
+    mounts = [Path(line.split()[4]) for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    if safe_tree(root,path,mounts):
+        subprocess.run(['/usr/bin/sudo','-n','/usr/bin/rm','-rf','--one-file-system','--',str(path)],check=True)
+
+
+def reserve_build_space(root):
+    required = dict(RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
+                    GITHUB_ACTIONS='true',GITHUB_RUN_ATTEMPT='1')
+    run_id = os.getenv('GITHUB_RUN_ID','')
+    if (any(os.getenv(k)!=v for k,v in required.items()) or not run_id.isdecimal()
+            or root!=Path(os.environ['RUNNER_TEMP'])/f'fox14-{run_id}-1' or root.resolve()!=root
+            or root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o777 != 0o700):
+        raise SystemExit('INVALID-RUNNER')
+    sample = measure(root)
+    for path in UNUSED_TOOLS:
+        if budget(sample,'build')['reason']!=['free_bytes']:
+            break
+        release_tool(root,path)
+        sample = measure(root)
+    return sample
 
 
 def record(root, phase, name, sample):
@@ -51,7 +86,12 @@ def record(root, phase, name, sample):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('root', type=Path)
-    parser.add_argument('--phase', choices=['source','build','post-sync'], default='source')
+    parser.add_argument('--phase', choices=['source','setup','build','post-sync'], default='source')
     parser.add_argument('--sample', choices=['before-setup','before-sync','after-sync','before-soong','after-build'])
     args = parser.parse_args()
-    record(args.root,args.phase,args.sample,measure(args.root))
+    if args.phase=='build' and args.sample=='before-sync':
+        subprocess.run(['bash','tools/ci/run.sh','authorize'],check=True)
+        sample = reserve_build_space(args.root)
+    else:
+        sample = measure(args.root)
+    record(args.root,args.phase,args.sample,sample)

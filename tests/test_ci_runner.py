@@ -4,13 +4,60 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
+from unittest.mock import patch
+from tools.ci import runner
 from tools.ci.runner import budget
 from tools.ci.report import public_report
 
 
 class PilotTests(unittest.TestCase):
+    def test_run_51940928383_needs_space_before_sync(self):
+        sample = dict(cpu=4,ram_bytes=16760315904,free_inodes=17512180,free_bytes=3646779392)
+        self.assertEqual(budget(sample,'post-sync')['gap'],{'free_bytes':26417991680})
+        sample['free_bytes'] = 90604179456
+        self.assertFalse(budget(sample,'build')['ok'])
+        self.assertTrue(budget(dict(sample,free_bytes=109<<30),'build')['ok'])
+
+    def test_hosted_reclaim_stops_at_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'fox14-42-1'
+            root.mkdir(mode=0o700)
+            (root/'audit').mkdir()
+            env = dict(RUNNER_TEMP=tmp,RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
+                       GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTIONS='true')
+            sample = dict(cpu=4,ram_bytes=16760315904,free_inodes=17512180,free_bytes=90604179456)
+            enough = dict(sample,free_bytes=109<<30)
+            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
+                    patch.object(runner,'measure',side_effect=[sample,enough]):
+                self.assertEqual(runner.reserve_build_space(root),enough)
+                release.assert_called_once_with(root,Path('/usr/share/dotnet'))
+            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
+                    patch.object(runner,'measure',return_value=enough):
+                self.assertEqual(runner.reserve_build_space(root),enough)
+                release.assert_not_called()
+            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
+                    patch.object(runner,'measure',return_value=sample):
+                with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
+                    runner.record(root,'build','before-sync',runner.reserve_build_space(root))
+                self.assertEqual(release.call_count,3)
+            with patch.dict(os.environ,dict(env,RUNNER_KIND='self-hosted'),clear=True), patch.object(runner,'release_tool') as release:
+                with self.assertRaises(SystemExit):
+                    runner.reserve_build_space(root)
+                release.assert_not_called()
+
+    def test_no_removal_outside_allowlist_or_across_mounts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.run') as run:
+            root = Path(tmp)
+            runner.release_tool(root,root)
+            run.assert_not_called()
+            self.assertFalse(runner.safe_tree(root,root,[root/'bind']))
+            link = root/'link'
+            link.symlink_to(root)
+            self.assertFalse(runner.safe_tree(root,link,[]))
+            self.assertTrue(runner.safe_tree(root,root,[]))
+
     def test_budget_edges(self):
-        for phase,disk,inodes in [('build',60,1000000),('post-sync',28,300000)]:
+        for phase,disk,inodes in [('setup',60,1000000),('build',109,1000000),('post-sync',28,300000)]:
             sample = dict(cpu=8, ram_bytes=12<<30, free_bytes=disk<<30, free_inodes=inodes)
             self.assertEqual(budget(sample,phase)['jobs'],3)
             self.assertEqual(budget(dict(sample,ram_bytes=16<<30),phase)['jobs'],4)
@@ -33,7 +80,7 @@ class PilotTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
                 record(root,'build','before-sync',dict(cpu=4,ram_bytes=16<<30,free_inodes=1000000,free_bytes=40<<30))
             data = json.loads((root/'audit/before-sync.json').read_bytes())
-            self.assertEqual(data['gap'],{'free_bytes':20<<30})
+            self.assertEqual(data['gap'],{'free_bytes':69<<30})
 
     def test_no_privileged_setup_on_wrong_runner(self):
         with tempfile.TemporaryDirectory() as tmp:
