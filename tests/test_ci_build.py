@@ -7,6 +7,34 @@ import unittest
 
 
 class BuildTests(unittest.TestCase):
+    def test_lunch_queries_after_android_destroys_cache(self):
+        driver = Path('tools/fox-lunch.sh').resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'build').mkdir()
+            (root/'build/envsetup.sh').write_text('''
+export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+lunch() {
+    export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
+    export > "$PWD/receipt"
+    unset BUILD_VAR_CACHE_READY
+}
+get_build_var() {
+    if [ "$BUILD_VAR_CACHE_READY" = true ]; then return 2; fi
+    case $1 in
+        TARGET_DEVICE) echo "$DEVICE"; return "$QUERY_RC" ;;
+        TARGET_ARCH) echo arm64 ;;
+        PRODUCT_OUT) echo out/target/product/Infinix-X6873 ;;
+    esac
+}
+''')
+            receipt = root/'receipt'
+            for device,rc,expected in [('Infinix-X6873',0,0),('other',0,1),('Infinix-X6873',9,9)]:
+                receipt.unlink(missing_ok=True)
+                proc = subprocess.run(['bash',driver,receipt,'preflight'],cwd=root,capture_output=True,
+                                      env=dict(PATH=os.environ['PATH'],DEVICE=device,QUERY_RC=str(rc)))
+                self.assertEqual(proc.returncode,expected,proc.stderr)
+
     def test_preflight_checkpoint(self):
         driver = Path('tools/fox-lunch.sh').resolve()
         with tempfile.TemporaryDirectory() as tmp:

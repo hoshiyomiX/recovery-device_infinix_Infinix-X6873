@@ -30,14 +30,20 @@ fox_checkpoint release
 [[ $TARGET_RELEASE == ap2a ]]
 fox_checkpoint variant
 [[ $TARGET_BUILD_VARIANT == eng ]]
+# Android reads BUILD_VAR_CACHE_READY after lunch unsets it. Limit the
+# nounset exception to the envsetup function in each command substitution.
+fox_build_var() {
+    set +u
+    get_build_var "$1"
+}
 fox_checkpoint device
-target=$(get_build_var TARGET_DEVICE)
+target=$(fox_build_var TARGET_DEVICE)
 [[ $target == Infinix-X6873 ]]
 fox_checkpoint arch
-arch=$(get_build_var TARGET_ARCH)
+arch=$(fox_build_var TARGET_ARCH)
 [[ $arch == arm64 ]]
 fox_checkpoint product-out
-out=$(get_build_var PRODUCT_OUT)
+out=$(fox_build_var PRODUCT_OUT)
 [[ $(realpath -m "$out") == "$root/out/target/product/Infinix-X6873" ]]
 fox_checkpoint receipt
 [[ -f $receipt && ! -L $receipt && -O $receipt ]]

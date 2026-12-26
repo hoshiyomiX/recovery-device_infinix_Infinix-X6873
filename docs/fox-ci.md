@@ -1,6 +1,12 @@
 # OrangeFox X6873: manual SP02 build
 
 **Both capacity checks passed; build stopped at `PREFLIGHT`.**
+[Fourth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52008337850)
+on `1e7e2e0` reached the `device` checkpoint after lunch. The pinned
+`build/make` `get_build_var` reproduced exit 1 locally: it reads
+`BUILD_VAR_CACHE_READY` after lunch unsets it. Shell nounset is now disabled
+only in the three query subshells. Query failures and mismatches remain fatal.
+
 The [earlier pilot](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/51871307373)
 proved `PASS-SOURCE` only. Push and PR checks run offline host tests.
 
