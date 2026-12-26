@@ -97,8 +97,11 @@ class InitTests(unittest.TestCase):
             self.assertTrue(self.analyze()['errors'], cmd)
 
     def test_usb_transitions(self):
+        self.assertIn('TW_EXCLUDE_DEFAULT_USB_INIT := true',Path('BoardConfig.mk').read_text())
         usb = self.root/'init.recovery.usb.rc'
         text = usb.read_text()
+        self.assertIn('stop fastbootd',text)
+        self.assertIn('start fastbootd',text)
         self.assertIn('setprop sys.usb.controller 11201000.usb0', text)
         self.assertEqual(self.analyze()['errors'], [])
         for old,new in [('ffs.fastboot /config','ffs.adb /config'),

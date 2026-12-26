@@ -1,0 +1,34 @@
+{
+  "patches": [
+    {
+      "project": "bootable/recovery",
+      "base_head": "1d941746141f319e931c7b291fbb0f789f6f5a55",
+      "before_diff": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "file": "bootable_recovery/0002-bounded-startup.patch",
+      "sha256": "9cfdb6aaafd00f924a07a3c4d80afed533e96d6ae7b7c82c3c92e3b7e568936d",
+      "after_diff": "9cfdb6aaafd00f924a07a3c4d80afed533e96d6ae7b7c82c3c92e3b7e568936d",
+      "purpose": "Limit metadata readiness wait and give device ownership of USB"
+    },
+    {
+      "project": "system/core",
+      "base_head": "e0d64d1f938a62371189d65663bf59708538ee7d",
+      "before_diff": "d8478a03ca08730250441ff353085df916b9126417bd4026ee3e5053bdcb844c",
+      "file": "system_core/0001-recovery-mount.patch",
+      "sha256": "dbaa5b828143d80867b7173ce4f3a1d893095bc8866fe94057887ce5dc9d55f2",
+      "after_diff": "f2cd7361eb062b6b7c466b451cfbc50d075ae4076ae3eca07c1a67a3bc6e1aee",
+      "purpose": "Skip recovery repair and retry of data and metadata"
+    },
+    {
+      "project": "system/vold",
+      "base_head": "b865130d263a84d86440f6b8b9e1f08c6938d6a5",
+      "before_diff": "caa3d8baa04b8a900fd870f376da7be6e1ace751c6d292846b596e12b6a519d3",
+      "file": "system_vold/0001-auth-status.patch",
+      "sha256": "ae1667b3a2643dfaff285781bf4ec258febeb374dbf9120c22b604e2cdf03518",
+      "after_diff": "5162f5556766341bbef93b507174620bd7a38d5b8672e05728736872d6f9daa0",
+      "purpose": "Require live AIDL services, successful transport and authorization; existing metadata only"
+    }
+  ],
+  "omitted": {
+    "0001-bcb": "No evidence to clear valid recovery or OTA commands early"
+  }
+}

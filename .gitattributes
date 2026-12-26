@@ -1,1 +1,2 @@
 payload/sp02/** -text -filter -ident
+patches/fox-14.1/**/*.patch -text -whitespace

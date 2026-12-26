@@ -1,0 +1,90 @@
+diff --git a/Decrypt.cpp b/Decrypt.cpp
+index 39657ca8274a74ea4d6fa8a2f35f2a3d2d39fcca..53009adccd6373999828e2cd084d22856a0ae05c 100755
+--- a/Decrypt.cpp
++++ b/Decrypt.cpp
+@@ -53,6 +53,7 @@
+ #include <aidl/android/hardware/gatekeeper/IGatekeeper.h>
+ #include <aidl/android/hardware/security/keymint/HardwareAuthToken.h>
+ #include <aidl/android/security/authorization/IKeystoreAuthorization.h>
++#include "../../device/infinix/Infinix-X6873/init/fox_policy.h"
+ #include <aidl/android/security/apc/BnConfirmationCallback.h>
+ #include <aidl/android/system/keystore2/IKeystoreService.h>
+ #include <aidl/android/system/keystore2/ResponseCode.h>
+@@ -831,12 +832,12 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+ 			android::sp<android::hardware::gatekeeper::V1_0::IGatekeeper> gk_device;
+ 			constexpr const char gatekeeperServiceName[] = "android.hardware.gatekeeper.IGatekeeper/default";
+ 			if (AServiceManager_isDeclared(gatekeeperServiceName)) {
+-				::ndk::SpAIBinder ks2Binder(AServiceManager_waitForService(gatekeeperServiceName));
++				::ndk::SpAIBinder ks2Binder(AServiceManager_checkService(gatekeeperServiceName));
+ 				aidl_gk_device = AidlIGatekeeper::fromBinder(ks2Binder);
+ 			}
+-			if (!aidl_gk_device) {
+-				gk_device = ::android::hardware::gatekeeper::V1_0::IGatekeeper::getService();
+-			}
++			::ndk::SpAIBinder binder(AServiceManager_checkService("android.security.authorization"));
++			auto service = aidl::android::security::authorization::IKeystoreAuthorization::fromBinder(binder);
++			if (!service || !aidl_gk_device) return Free_Return(false, weaver_key, &pwd);
+ 
+ 			if (!aidl_gk_device && !gk_device) {
+ 				printf("failed to get gatekeeper service\n");
+@@ -862,7 +863,8 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+ 				auto result = aidl_gk_device->verify(fakeUid(user_id), 0 /* challenge */, pwd_handle_hidl, gk_pwd_token_hidl, &rsp);
+ 				free(gk_pwd_token);
+ 
+-				if (rsp.statusCode >= AidlIGatekeeper::STATUS_OK) {
++				if (!result.isOk()) return Free_Return(false, weaver_key, &pwd);
++				if (fox::verified(result.isOk(), rsp.statusCode)) {
+ 					// Serialize HardwareAuthToken to a vector as hw_auth_token_t.
+ 					printf("GateKeeper status ok\n");
+ 					gkResponse = GKResponse::ok(authToken2AidlVec(rsp.hardwareAuthToken));
+@@ -919,6 +921,8 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+ 					return Free_Return(retval, weaver_key, &pwd);
+ 				}
+ 			}
++			if (gkResponse.response_code() != GKResponseCode::OK ||
++			    gkResponse.payload().size() != sizeof(hw_auth_token_t)) return Free_Return(false, weaver_key, &pwd);
+ 			if (gkResponse.response_code() == GKResponseCode::OK) {
+ 				if (gkResponse.payload().size() != 0) {
+ 					const hw_auth_token_t* hwAuthToken =
+@@ -931,14 +935,8 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+ 					authToken.authenticatorType = static_cast<HardwareAuthenticatorType>(
+ 							betoh32(hwAuthToken->authenticator_type));
+ 					authToken.mac.assign(&hwAuthToken->hmac[0], &hwAuthToken->hmac[32]);
+-					AIBinder* authzAIBinder = AServiceManager_getService("android.security.authorization");
+-					::ndk::SpAIBinder binder(authzAIBinder);
+-					auto service = aidl::android::security::authorization::IKeystoreAuthorization::fromBinder(binder);
+-					if (service == NULL) {
+-						printf("error: could not connect to keystore service\n");
+-						ALOGE("error: could not connect to keystore service\n");
+-					}
+ 					auto binder_result = service->addAuthToken(authToken);
++					if (!binder_result.isOk()) return Free_Return(false, weaver_key, &pwd);
+ 				}
+ 			}
+ 
+diff --git a/MetadataCrypt.cpp b/MetadataCrypt.cpp
+index a6c5057b7ac54b353e4fcc0272411d6f49f8c337..14eac1cc08a1d53aa9acc0ddbbd192d45a2b4c66 100644
+--- a/MetadataCrypt.cpp
++++ b/MetadataCrypt.cpp
+@@ -124,6 +124,11 @@ static bool read_key(const std::string& metadata_key_dir, const KeyGeneration& g
+     }
+     std::string sKey;
+     auto dir = metadata_key_dir + "/key";
++#ifdef __ANDROID_RECOVERY__
++    // Recovery consumes existing metadata only, including on missing-key errors.
++    if (!pathExists(dir)) return false;
++    return retrieveOrGenerateKey(dir, metadata_key_dir + "/tmp", kEmptyAuthentication, neverGen(), key);
++#endif
+     LOG(INFO) << "metadata_key_dir/key: " << dir;
+     if (!MkdirsSync(dir, 0700)) return false;
+     auto in_dsu = android::base::GetBoolProperty("ro.gsid.image_running", false);
+@@ -247,6 +252,9 @@ static bool parse_options(const std::string& options_string, CryptoOptions* opti
+ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::string& mount_point,
+                                       bool needs_encrypt, bool should_format,
+                                       const std::string& fs_type, const std::string& zoned_device, std::string fstab_path) {
++#ifdef __ANDROID_RECOVERY__
++    if (needs_encrypt || should_format) return false;
++#endif
+     LOG(INFO) << "fscrypt_mount_metadata_encrypted: " << mount_point
+                << " encrypt: " << needs_encrypt << " format: " << should_format << " with "
+                << fs_type << " block device: " << blk_device

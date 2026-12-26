@@ -1,0 +1,135 @@
+diff --git a/etc/init.rc b/etc/init.rc
+index 6013e1df5dad075035f3177c4c0848a1a34eb1b4..c6e74caccd54a1b9da2a9d18bd9e7f88861e3917 100644
+--- a/etc/init.rc
++++ b/etc/init.rc
+@@ -131,92 +131,5 @@ service fastbootd /system/bin/fastbootd
+ on property:service.adb.root=1
+     restart adbd
+ 
+-on fs && property:sys.usb.configfs=1
+-    mount configfs none /config
+-    mkdir /config/usb_gadget/g1 0770 shell shell
+-    write /config/usb_gadget/g1/idVendor 0x${ro.recovery.usb.vid}
+-    mkdir /config/usb_gadget/g1/strings/0x409 0770
+-    write /config/usb_gadget/g1/strings/0x409/serialnumber ${ro.serialno}
+-    write /config/usb_gadget/g1/strings/0x409/manufacturer ${ro.product.manufacturer}
+-    write /config/usb_gadget/g1/strings/0x409/product ${ro.product.model}
+-    mkdir /config/usb_gadget/g1/functions/ffs.adb
+-    mkdir /config/usb_gadget/g1/functions/ffs.fastboot
+-    mkdir /config/usb_gadget/g1/configs/b.1 0777 shell shell
+-    # Set current limit to 900mA (b/277022505)
+-    write /config/usb_gadget/g1/configs/b.1/MaxPower 0x384
+-    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
+-
+-on fs && property:sys.usb.configfs=0
+-    write /sys/class/android_usb/android0/f_ffs/aliases adb,fastboot
+-    write /sys/class/android_usb/android0/idVendor ${ro.recovery.usb.vid}
+-    write /sys/class/android_usb/android0/iManufacturer ${ro.product.manufacturer}
+-    write /sys/class/android_usb/android0/iProduct ${ro.product.model}
+-    write /sys/class/android_usb/android0/iSerial ${ro.serialno}
+-
+ on fs
+     mount pstore pstore /sys/fs/pstore
+-    mkdir /dev/usb-ffs 0770 shell shell
+-    mkdir /dev/usb-ffs/adb 0770 shell shell
+-    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+-    mkdir /dev/usb-ffs/fastboot 0770 system system
+-    mount functionfs fastboot /dev/usb-ffs/fastboot rmode=0770,fmode=0660,uid=1000,gid=1000
+-
+-on property:sys.usb.config=adb
+-    start adbd
+-
+-on property:sys.usb.config=fastboot
+-    start fastbootd
+-
+-on property:sys.usb.config=none && property:sys.usb.configfs=0
+-    stop adbd
+-    stop fastbootd
+-    write /sys/class/android_usb/android0/enable 0
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=adb && property:sys.usb.configfs=0
+-    write /sys/class/android_usb/android0/idProduct ${ro.recovery.usb.adb.pid}
+-    write /sys/class/android_usb/android0/functions adb
+-    write /sys/class/android_usb/android0/enable 1
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=sideload && property:sys.usb.configfs=0
+-    write /sys/class/android_usb/android0/idProduct ${ro.recovery.usb.adb.pid}
+-    write /sys/class/android_usb/android0/functions adb
+-    write /sys/class/android_usb/android0/enable 1
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=fastboot && property:sys.usb.configfs=0
+-    write /sys/class/android_usb/android0/idProduct ${ro.recovery.usb.fastboot.pid}
+-    write /sys/class/android_usb/android0/functions fastboot
+-    write /sys/class/android_usb/android0/enable 1
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-# Configfs triggers
+-on property:sys.usb.config=none && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/UDC "none"
+-    stop adbd
+-    stop fastbootd
+-    setprop sys.usb.ffs.ready 0
+-    rm /config/usb_gadget/g1/configs/b.1/f1
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.adb.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.adb.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x${ro.recovery.usb.fastboot.pid}
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
+-    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 13411bb06b151cc115d6dec5cd8580f889f0efb6..556dff268fbd15e58431578fc4f926fe0a27d6d3 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -20,6 +20,10 @@
+ */
+ 
+ #include <stdio.h>
++#include <android/binder_manager.h>
++#include <chrono>
++#include <thread>
++#include "../../device/infinix/Infinix-X6873/init/fox_policy.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
+@@ -689,6 +693,22 @@ void TWPartitionManager::Decrypt_Data() {
+ 			Set_Crypto_Type("file");
+ #ifdef TW_INCLUDE_FBE_METADATA_DECRYPT
+ #ifdef USE_FSCRYPT
++			if (!Key_Directory_Partition || !Key_Directory_Partition->Is_Mounted()) return;
++			const auto probe = [](int index) {
++				if (index == 0) return android::base::GetProperty("servicemanager.ready", "") == "true";
++				if (index == 1) return android::base::GetProperty("vendor.recovery.persist_ready", "") == "1";
++				if (index == 2 && android::base::GetProperty("init.svc.vendor.keymint-trustonic", "") != "running") return false;
++				auto* binder = AServiceManager_checkService(index == 2 ? "android.hardware.security.keymint.IKeyMintDevice/default" : "android.system.keystore2.IKeystoreService/default");
++				if (!binder) return false;
++				const bool alive = AIBinder_isAlive(binder);
++				AIBinder_decStrong(binder);
++				return alive;
++			};
++			if (!fox::wait_ready([] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); },
++			                     [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }, probe)) {
++				LOGERR("Metadata providers unavailable; data remains locked\n");
++				return;
++			}
+ 			if (android::vold::fscrypt_mount_metadata_encrypted(Decrypt_Data->Actual_Block_Device, Decrypt_Data->Mount_Point, false, false, Decrypt_Data->Current_File_System, "", TWFunc::Path_Exists(additional_fstab) ? additional_fstab : "")) {
+ 				std::string crypto_blkdev = android::base::GetProperty("ro.crypto.fs_crypto_blkdev", "error");
+ 				Decrypt_Data->Decrypted_Block_Device = crypto_blkdev;

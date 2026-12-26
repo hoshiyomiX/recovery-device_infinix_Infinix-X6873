@@ -1,0 +1,41 @@
+diff --git a/fs_mgr/fs_mgr.cpp b/fs_mgr/fs_mgr.cpp
+index d849e65fa290828a45d23bc529cab45f86b59213..04b2f61ffba1c76274c27e9009f24a9e259db298 100644
+--- a/fs_mgr/fs_mgr.cpp
++++ b/fs_mgr/fs_mgr.cpp
+@@ -183,8 +183,18 @@ static bool umount_retry(const std::string& mount_point) {
+     return umounted;
+ }
+ 
++#include "../../../device/infinix/Infinix-X6873/init/fox_policy.h"
++static bool allow_repair(const std::string& target) {
++#ifdef __ANDROID_RECOVERY__
++    return fox::repair_allowed(true, target);
++#else
++    return fox::repair_allowed(false, target);
++#endif
++}
++
+ static void check_fs(const std::string& blk_device, const std::string& fs_type,
+                      const std::string& target, int* fs_stat) {
++    if (!allow_repair(target)) return;
+     int status;
+     int ret;
+     long tmpmnt_flags = MS_NOATIME | MS_NOEXEC | MS_NOSUID;
+@@ -968,7 +978,7 @@ static bool mount_with_alternatives(Fstab& fstab, int start_idx, int* end_idx, i
+             continue;
+         }
+ 
+-        int retry_count = 2;
++        int retry_count = allow_repair(fstab[i].mount_point) ? 2 : 1;
+         const auto read_only = should_use_metadata_encryption(fstab[i]);
+         if (read_only) {
+             LOG(INFO) << "Mount point " << fstab[i].blk_device << " @ " << fstab[i].mount_point
+@@ -1980,7 +1990,7 @@ int fs_mgr_do_mount(Fstab* fstab, const std::string& n_name, const std::string&
+             }
+         }
+ 
+-        int retry_count = 2;
++        int retry_count = allow_repair(mount_point) ? 2 : 1;
+         while (retry_count-- > 0) {
+             if (!__mount(n_blk_device, mount_point, fstab_entry)) {
+                 fs_stat &= ~FS_STAT_FULL_MOUNT_FAILED;
