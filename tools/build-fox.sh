@@ -30,7 +30,7 @@ if [[ $1 == ci-build ]]; then
         mkdir -m 700 /tmp/X6873
         trap 'rm -f /tmp/X6873/fox_env.sh; rmdir /tmp/X6873' EXIT
         env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG=C.UTF-8 TZ=UTC FOX_BUILD_DEVICE=X6873 \
-            JOBS="$JOBS" X6873_AUDIT="$AUDIT" ALLOW_MISSING_DEPENDENCIES=false \
+            JOBS="$JOBS" X6873_AUDIT="$AUDIT" \
             bash --noprofile --norc "$device/tools/fox-lunch.sh" /tmp/X6873/fox_env.sh "$1" > "$2/lunch.sha256" 2> "$2/lunch.log"
         echo checksum > "$AUDIT/checkpoint"
         sha256sum --check --status "$2/lunch.sha256"
@@ -77,7 +77,7 @@ mkdir -m 700 /tmp/X6873
 receipt=/tmp/X6873/fox_env.sh
 trap 'rm -f -- "$receipt"; rmdir /tmp/X6873' EXIT
 env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG=C.UTF-8 TZ=UTC FOX_BUILD_DEVICE=X6873 \
-    JOBS="$JOBS" X6873_STOCK="$STOCK" X6873_AUDIT="$AUDIT" ALLOW_MISSING_DEPENDENCIES=false \
+    JOBS="$JOBS" X6873_STOCK="$STOCK" X6873_AUDIT="$AUDIT" \
     bash --noprofile --norc "$device/tools/fox-lunch.sh" "$receipt" "$1" > "$AUDIT/lunch.sha256" 2> "$AUDIT/$1.log"
 if [[ $1 == build ]]; then
     patches verify > "$AUDIT/verified.json"

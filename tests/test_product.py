@@ -27,6 +27,7 @@ class ProductTests(unittest.TestCase):
             (root/'build/soong').mkdir(parents=True)
             (root/'build/envsetup.sh').write_text('''
                 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+                export ALLOW_MISSING_DEPENDENCIES=true
                 lunch() {
                     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
                     export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
@@ -57,6 +58,7 @@ class ProductTests(unittest.TestCase):
             (root/'build/envsetup.sh').write_text('''
                 [[ $CASE != setup ]] || return 3
                 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+                export ALLOW_MISSING_DEPENDENCIES=true
                 lunch() {
                     [[ $CASE != lunch ]] || return 4
                     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng

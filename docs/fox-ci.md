@@ -1,6 +1,30 @@
 # OrangeFox X6873: manual SP02 build
 
 **Both lunch sessions passed; build stopped in Soong.**
+[Seventh dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52019011052)
+on `9317bdc` reported eight undefined-module edges before Ninja target checks.
+All eight path and dependency SHA-256 pairs matched the pinned Android.bp files:
+
+| Pinned consumer(s) | Missing dependency |
+|---|---|
+| CTS CVE-2023-40114 | `sts_defaults` |
+| CTS car-integration-test-utils-lib, CarSecurityPermissionTest | `car-framework-aconfig-libraries` |
+| tradefed-lib-core, tradefed-isolation, tradefed-lite | `tradefed_defaults` |
+| gfxstream_host_common_test_support | `gfxstream_defaults` |
+| neuralnetworks_utils_hal_1_1 | `neuralnetworks_utils_defaults` |
+
+These are global graph errors. Whether any are reachable from the recovery or
+host-tool targets remains unverified. The report also had one unclassified hint.
+
+For the minimal manifest, both isolated sessions now use the pinned OrangeFox
+`ALLOW_MISSING_DEPENDENCIES=true` export and verify it in the lunch receipt.
+This defers global missing-module failures to the affected Ninja commands.
+Before `mka`, inspect the transitive commands of `vendorbootimage`, `adbd`,
+`host_init_verifier`, `checkvintf` and `assemble_vintf` separately. An unknown
+target, empty command list, failed query or deferred missing dependency blocks
+the build. `graph` failures report the target in `checkpoint`. Only the
+`vendorbootimage` query supplies the CI staging and recovery flag evidence.
+
 [Sixth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52014600055)
 on `68112ec` reached `soong` and exited 1 before host tools, graph checks or
 `mka`. The report had no Soong error details. Free disk was 29.77 GiB after failure.
@@ -8,8 +32,8 @@ on `68112ec` reached `soong` and exited 1 before host tools, graph checks or
 [Fifth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52011369858)
 on `04ad8d1` passed preflight, patch replay and the pre-Soong disk check.
 The report identified `lunch` without a substage. The pinned OrangeFox setup
-overrides `ALLOW_MISSING_DEPENDENCIES` to `true`; the driver now restores
-`false` before lunch and checks both the shell and exported build receipt.
+overrides `ALLOW_MISSING_DEPENDENCIES` to `true`; the next two runs restored
+`false` before lunch, exposing the global graph failures above.
 
 [Fourth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52008337850)
 on `1e7e2e0` reached the `device` checkpoint after lunch. The pinned

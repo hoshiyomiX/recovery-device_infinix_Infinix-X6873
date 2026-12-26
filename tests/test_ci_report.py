@@ -105,6 +105,13 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE',json.dumps(report))
                 self.assertNotIn('checkpoint',public_report(dict(audit,phase='graph'),failed))
 
+    def test_graph_checkpoint_is_target_only(self):
+        failed = dict(self.run_info,compile='failure',inspect='skipped')
+        for name,expected in [('adbd','adbd'),('lunch',None),('adbd PRIVATE',None)]:
+            report = public_report(dict(self.audit,phase='graph',checkpoint=name),failed)
+            self.assertEqual(report.get('checkpoint'),expected)
+            self.assertEqual(report['reason'],'BUILD-GRAPH')
+
     def test_missing_evidence(self):
         self.assertEqual(public_report(self.audit,self.run_info)['result'],'PASS-CI-BUILD')
         for name in ('source','build','inspection'):

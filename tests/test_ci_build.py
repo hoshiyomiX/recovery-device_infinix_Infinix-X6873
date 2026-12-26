@@ -7,7 +7,7 @@ import unittest
 
 
 class BuildTests(unittest.TestCase):
-    def test_fox_setup_cannot_enable_missing_dependencies(self):
+    def test_minimal_manifest_uses_fox_default_and_rejects_lunch_drift(self):
         driver = Path('tools/fox-lunch.sh').resolve()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -16,7 +16,7 @@ class BuildTests(unittest.TestCase):
 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
 export ALLOW_MISSING_DEPENDENCIES=true
 lunch() {
-    [[ $ALLOW_MISSING_DEPENDENCIES == false ]] || return 18
+    [[ $ALLOW_MISSING_DEPENDENCIES == true ]] || return 18
     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
     export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
     export ALLOW_MISSING_DEPENDENCIES=$AFTER_LUNCH
@@ -31,14 +31,14 @@ get_build_var() {
 }
 ''')
             receipt = root/'receipt'
-            for mode,value,expected in [('preflight','false',0),('ci-build','true',1)]:
+            for mode,value,expected in [('preflight','true',0),('ci-build','false',1)]:
                 receipt.unlink(missing_ok=True)
                 proc = subprocess.run(['bash',driver,receipt,mode],cwd=root,capture_output=True,
                                       env=dict(PATH=os.environ['PATH'],ALLOW_MISSING_DEPENDENCIES='false',
                                                AFTER_LUNCH=value,X6873_AUDIT=str(root)))
                 self.assertEqual(proc.returncode,expected,proc.stderr)
                 self.assertIn(f'declare -x ALLOW_MISSING_DEPENDENCIES="{value}"',receipt.read_text())
-                if value == 'true':
+                if value == 'false':
                     self.assertEqual((root/'checkpoint').read_text().strip(),'dependencies')
 
     def test_lunch_queries_after_android_destroys_cache(self):
@@ -48,6 +48,7 @@ get_build_var() {
             (root/'build').mkdir()
             (root/'build/envsetup.sh').write_text('''
 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+export ALLOW_MISSING_DEPENDENCIES=true
 lunch() {
     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
     export > "$PWD/receipt"
@@ -77,9 +78,9 @@ get_build_var() {
             for script,expected,code in [
                 ('return 13','envsetup',13),
                 ('true','device-env',1),
-                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nreadonly ALLOW_MISSING_DEPENDENCIES=true\nlunch() { return 19; }','dependencies',1),
-                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { echo PRIVATE; return 17; }','lunch',17),
-                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { export TARGET_PRODUCT=wrong; }','product',1)]:
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { return 19; }','dependencies',1),
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD ALLOW_MISSING_DEPENDENCIES=true\nlunch() { echo PRIVATE; return 17; }','lunch',17),
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD ALLOW_MISSING_DEPENDENCIES=true\nlunch() { export TARGET_PRODUCT=wrong; }','product',1)]:
                 (root/'build/envsetup.sh').write_text(script)
                 proc = subprocess.run(['bash',driver,root/'receipt','preflight'],cwd=root,capture_output=True,
                                       env=dict(PATH=os.environ['PATH'],X6873_AUDIT=str(root)))
@@ -115,6 +116,7 @@ get_build_var() {
             (root/'build/soong').mkdir(parents=True)
             (root/'build/envsetup.sh').write_text('''
 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+export ALLOW_MISSING_DEPENDENCIES=true
 lunch() {
     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
     export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
@@ -138,7 +140,7 @@ mka() {
 }
 ''')
             soong = root/'build/soong/soong_ui.bash'
-            soong.write_text('#!'+shutil.which('bash')+'\necho soong >> trace\nif [[ $FAIL == soong ]]; then exit 17; fi\n')
+            soong.write_text('#!'+shutil.which('bash')+'\n[[ $ALLOW_MISSING_DEPENDENCIES == true ]] || exit 18\necho soong >> trace\nif [[ $FAIL == soong ]]; then exit 17; fi\n')
             soong.chmod(0o755)
             steps = ['preflight','soong','tools','graph','mka']
             for fail in steps+['']:
@@ -149,13 +151,45 @@ mka() {
                 self.assertEqual(proc.returncode,17 if fail else 0,proc.stderr)
                 self.assertEqual((root/'trace').read_text().splitlines(),steps[:steps.index(fail)+1] if fail else steps)
 
+    def test_graph_rejects_deferred_errors_in_each_requested_target(self):
+        from tools.ci.build import check_graph, PRODUCT
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            ninja = top/'prebuilts/build-tools/linux-x86/bin/ninja'
+            ninja.parent.mkdir(parents=True)
+            ninja.write_text('#!'+shutil.which('bash')+'''\n
+for target in "${@:5}"; do
+    if [[ $(cat broken) == query ]]; then exit 23; fi
+    echo "compile $target"
+    if [[ $target == vendorbootimage ]]; then
+        echo '-DTW_INCLUDE_FBE_METADATA_DECRYPT -DTW_SKIP_ADDITIONAL_FSTAB -DTW_LOAD_VENDOR_MODULES'
+        echo 'AUDIT='''+str(top)+' stage_recovery.py --apply --ci-index --root '+str(top/PRODUCT/'recovery/root')+''' && sha256sum file'
+    fi
+    if [[ $target == "$(cat broken)" ]]; then echo 'echo module foo missing dependencies: bar && false'; fi
+done
+''')
+            ninja.chmod(0o755)
+            for target in ['adbd','host_init_verifier','assemble_vintf','checkvintf','vendorbootimage']:
+                (top/'broken').write_text(target)
+                with self.assertRaisesRegex(ValueError,'missing dependencies'):
+                    check_graph(top,top)
+                self.assertFalse((top/'graph.json').exists())
+                self.assertEqual((top/'checkpoint').read_text().strip(),target)
+            (top/'broken').write_text('query')
+            with self.assertRaises(SystemExit) as failure:
+                check_graph(top,top)
+            self.assertEqual(failure.exception.code,23)
+            self.assertFalse((top/'graph.json').exists())
+            (top/'broken').write_text('unrelated-test')
+            self.assertTrue(check_graph(top,top))
+
     def test_graph_requires_prepare(self):
         from tools.ci.build import validate_commands
         command = 'stage_recovery.py --apply --ci-index --root /top/root && sha256sum file'
         lines = ['-DTW_INCLUDE_FBE_METADATA_DECRYPT -DTW_SKIP_ADDITIONAL_FSTAB -DTW_LOAD_VENDOR_MODULES',
                  'AUDIT="/audit" '+command]
         self.assertTrue(validate_commands(lines,Path('/top/root'),Path('/audit')))
-        for bad in [lines[:1], lines*2, lines[1:], lines+['echo missing dependencies']]:
+        for bad in [[],lines[:1], lines*2, lines[1:], lines+['echo missing dependencies'],lines+['echo undefined module']]:
             with self.assertRaises(ValueError):
                 validate_commands(bad,Path('/top/root'),Path('/audit'))
 

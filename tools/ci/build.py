@@ -59,11 +59,19 @@ def check_product(top, audit, *, patched):
         retire_output(top)
 
 
+def checked_commands(lines):
+    seen = False
+    for line in lines:
+        require('missing dependencies' not in line.lower() and 'undefined module' not in line.lower(),
+                'missing dependencies')
+        seen |= bool(line.strip())
+        yield line
+    require(seen,'empty Ninja target')
+
+
 def validate_commands(lines, root, audit):
     hooks, flags = [], set()
-    for line in lines:
-        require('missing dependencies' not in line.lower() and 'ALLOW_MISSING_DEPENDENCIES=true' not in line,
-                'missing dependencies')
+    for line in checked_commands(lines):
         if 'stage_recovery.py' in line:
             hooks.append(line.replace('"','').replace("'",''))
         for flag in ('TW_INCLUDE_FBE_METADATA_DECRYPT','TW_SKIP_ADDITIONAL_FSTAB','TW_LOAD_VENDOR_MODULES'):
@@ -76,13 +84,28 @@ def validate_commands(lines, root, audit):
     return dict(command_sha256=digest(cmd.encode()),flags=sorted(flags))
 
 
-def check_graph(top,audit):
+def check_graph(top,audit,*,private=False):
     ninja = top/'prebuilts/build-tools/linux-x86/bin/ninja'
     graph = top/'out/combined-twrp_X6873.ninja'
-    with subprocess.Popen([ninja,'-f',graph,'-t','commands','vendorbootimage'],cwd=top,
-                          stdout=subprocess.PIPE,text=True) as proc:
-        result = validate_commands(proc.stdout,top/PRODUCT/'recovery/root',audit)
-        require(proc.wait()==0,'Ninja graph')
+    targets = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
+    result = dict(targets=targets)
+    for target in targets:
+        (audit/'checkpoint').write_text(target+'\n')
+        with subprocess.Popen([ninja,'-f',graph,'-t','commands',target],cwd=top,
+                              stdout=subprocess.PIPE,text=True) as proc:
+            try:
+                if target=='vendorbootimage' and not private:
+                    result.update(validate_commands(proc.stdout,top/PRODUCT/'recovery/root',audit))
+                else:
+                    for _ in checked_commands(proc.stdout):
+                        pass
+            finally:
+                # Drain after early validation errors so SIGPIPE cannot mask Ninja's status.
+                for _ in proc.stdout:
+                    pass
+                rc = proc.wait()
+                if rc:
+                    raise SystemExit(rc if rc>0 else 128-rc)
     save(audit/'graph.json', result)
     return result
 
@@ -108,7 +131,7 @@ def write_build_record(top,audit):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('stage',choices=['source','preflight','graph','record'])
+    parser.add_argument('stage',choices=['source','preflight','graph','dependencies','record'])
     parser.add_argument('--top',type=Path,required=True)
     parser.add_argument('--audit',type=Path,required=True)
     parser.add_argument('--sha')
@@ -118,7 +141,7 @@ if __name__=='__main__':
         check_source_receipt(args.audit,args.sha)
     elif args.stage=='preflight':
         check_product(args.top,args.audit,patched=args.patched)
-    elif args.stage=='graph':
-        check_graph(args.top,args.audit)
+    elif args.stage in ('graph','dependencies'):
+        check_graph(args.top,args.audit,private=args.stage=='dependencies')
     else:
         write_build_record(args.top,args.audit)

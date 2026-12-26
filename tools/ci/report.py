@@ -16,6 +16,7 @@ CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt'
                'receipt-root','receipt-device','receipt-hash','checksum','source-recheck',
                'fox-flags','dependencies','stale-output','patched-source')
 TEXT_FIELDS = ('phase','reason','checkpoint')
+GRAPH_TARGETS = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
 PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
 SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
 GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
@@ -124,6 +125,8 @@ def public_report(audit, run):
                 if phase=='soong' and audit.get('soong_log'):
                     report['soong_errors'] = soong_errors(audit['soong_log'])
                 if phase in ('preflight','lunch') and audit.get('checkpoint') in CHECKPOINTS:
+                    report['checkpoint'] = audit['checkpoint']
+                if phase=='graph' and audit.get('checkpoint') in GRAPH_TARGETS:
                     report['checkpoint'] = audit['checkpoint']
                 reason = {'source':'SOURCE-DRIFT','preflight':'PREFLIGHT','patch':'PATCH',
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())

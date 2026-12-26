@@ -20,8 +20,8 @@ fox_checkpoint manifest-root
 fox_checkpoint stale-receipt
 [[ ! -e $receipt && ! -L $receipt ]] || exit 1
 fox_checkpoint dependencies
-# The pinned OrangeFox envsetup exports true, overriding the driver's policy.
-export ALLOW_MISSING_DEPENDENCIES=false || exit 1
+# Only the pinned OrangeFox setup supplies the minimal-manifest default.
+[[ ${ALLOW_MISSING_DEPENDENCIES:-} == true ]] || exit 1
 fox_checkpoint lunch
 lunch twrp_X6873-ap2a-eng >&2
 rc=$?
@@ -54,14 +54,14 @@ fox_checkpoint receipt-root
 grep -Fxq "declare -x FOX_MANIFEST_ROOT=\"$root\"" "$receipt"
 fox_checkpoint receipt-device
 grep -Fxq 'declare -x FOX_DEVICE_ENV="X6873"' "$receipt"
+fox_checkpoint dependencies
+[[ $ALLOW_MISSING_DEPENDENCIES == true ]]
+grep -Fxq 'declare -x ALLOW_MISSING_DEPENDENCIES="true"' "$receipt"
 fox_checkpoint receipt-hash
 sha256sum "$receipt"
 if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     fox_checkpoint fox-flags
     [[ $FOX_VENDOR_BOOT_RECOVERY == 1 && $FOX_USE_DMSETUP == 1 ]]
-    fox_checkpoint dependencies
-    [[ $ALLOW_MISSING_DEPENDENCIES == false ]]
-    grep -Fxq 'declare -x ALLOW_MISSING_DEPENDENCIES="false"' "$receipt"
     fox_checkpoint stale-output
     [[ ! -e $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
     opts=()
@@ -83,9 +83,11 @@ if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     fi
     phase host-tools
     m host_init_verifier checkvintf assemble_vintf "${opts[@]}" >&2 || exit $?
+    phase graph
     if [[ $2 == ci-build ]]; then
-        phase graph
         "${helper[@]}" graph --top "$root" --audit "$X6873_AUDIT" >&2 || exit $?
+    else
+        python3 -B device/infinix/Infinix-X6873/tools/ci/build.py dependencies --top "$root" --audit "$X6873_AUDIT" >&2 || exit $?
     fi
     phase mka
     mka -j"${JOBS:?}" adbd vendorbootimage "${opts[@]}" >&2 || exit $?
