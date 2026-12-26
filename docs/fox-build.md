@@ -77,3 +77,30 @@ audit directory. It accepts only the canonical X6873 recovery root under the
 Android top. `owners.json` records intended CPIO uid/gid; verify those in the
 built image. Discard partial outputs before retrying. No public runner input
 or complete recovery build is enabled by this hook.
+
+### Static ELF checks
+
+The `--check` report includes hashes for all 93 donor ELFs. Each of the six
+executables has its own manifest-based dependency graph, interpreter, direct
+symbol matches, unresolved imports, weak imports and dynamic lookup sites.
+Versioned imports use the symbol's version index and required provider:
+`LIBC` occurs in both `libc.so` and `libdl.so`. Donor matches are provisional
+because adding Fox libraries can change lookup order. Base and SP02
+`vendor/lib64/libMcClient.so` export the same names but have different hashes;
+this alone does not authorize replacement.
+
+After extracting the combined root, check each selected service, `recovery`,
+`keystore2` and `fastbootd` individually. Example for a reviewed system-only
+scope (paths relative to the absolute merged root):
+
+```sh
+python3 -B -m tools.elf_audit --root "$MERGED" --service system/bin/recovery \
+    --lib-dir system/lib64
+```
+
+Repeat `--lib-dir` only for directories visible to that process. Duplicate
+providers, missing strong symbols, unreviewed symlinks and mismatched SONAMEs
+fail the check. The only supported interpreter alias is bootstrap/linker64
+pointing to the normal system linker. Review weak imports, actual namespace
+configuration, `dlopen` targets and runtime behavior separately. A passing
+static check does not prove the service starts.

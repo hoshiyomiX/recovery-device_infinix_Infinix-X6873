@@ -1,12 +1,50 @@
 import unittest
 import os
 import subprocess
+import shutil
 import sys
 import tempfile
 from pathlib import Path
 
 
 class ModuleTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('ld.lld'), 'AArch64 cross linker required')
+    def test_effective_service_requires_real_providers(self):
+        from tools import elf_audit
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = 'system/bin/recovery'
+            dirs = ['system/lib64', 'vendor/lib64']
+            for d in dirs + ['system/bin']:
+                (root/d).mkdir(parents=True)
+            def compile(path, code, *flags):
+                subprocess.run(['clang','--target=aarch64-linux-android34','-fuse-ld=lld','-nostdlib',
+                                '-x','c','-',*flags,'-o',root/path],input=code,text=True,check=True)
+            lib = 'system/lib64/libtest.so'
+            def provider(symbol):
+                compile(lib, 'void '+symbol+'(void) {}', '-shared','-Wl,-soname,libtest.so')
+            provider('foo')
+            compile(service, 'void foo(void); void _start(void){foo();}', '-pie',
+                    '-Wl,--dynamic-linker=/system/bin/linker64','-L'+str(root/dirs[0]),'-ltest')
+            compile('system/bin/linker64', 'void entry(void) {}', '-shared')
+            def check():
+                return elf_audit.check_service(root, service, dirs)
+            self.assertEqual(check()['resolved']['foo'], lib)
+            provider('wrong')
+            with self.assertRaisesRegex(ValueError, 'foo'):
+                check()
+            second = root/'vendor/lib64/libtest.so'
+            shutil.copy(root/lib, second)
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                check()
+            second.unlink()
+            (root/lib).unlink()
+            with self.assertRaisesRegex(ValueError, 'missing.*libtest'):
+                check()
+            (root/lib).symlink_to('/system/lib64/libtest.so')
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                check()
+
     @unittest.skipUnless(os.getenv('STOCK'), 'private stock required')
     def test_apply_is_scoped(self):
         driver = Path('tools/stage_recovery.py').resolve()
@@ -44,6 +82,35 @@ all:
         report = audit_elf()
         self.assertEqual((report['elf'], report['providers'], report['pending']), (93,232,438))
         self.assertIn('libbase.so', report['source_required'])
+        self.assertEqual(len(report.get('services', {})), 6)
+        gate = report['services']['vendor/bin/hw/android.hardware.gatekeeper-service.trustonic']
+        self.assertEqual(gate['interpreter'], '/system/bin/linker64')
+        self.assertEqual(gate['resolved']['mcOpenDevice'], 'vendor/lib64/libMcClient.so')
+        self.assertIn('__libc_init@LIBC', gate['unresolved'])
+        self.assertIn('libc.so', gate['missing'])
+        self.assertEqual(len(report['files']), 93)
+
+    def test_same_version_different_libraries(self):
+        from tools.elf_audit import inspect
+        node = inspect(Path('payload/sp02/recovery/root/system_ext/lib64/libTeeClient.so'), False)
+        self.assertEqual(node['versions']['memcpy@LIBC'], 'libc.so')
+        self.assertEqual(node['versions']['dlopen@LIBC'], 'libdl.so')
+
+    def test_versioned_symbols_are_scoped(self):
+        from tools import elf_audit as sr
+        def node(needed=(), imports=(), exports=()):
+            return dict(needed=needed, imports=list(imports), exports=exports, interpreter='/system/bin/linker64',
+                        versions={'open@API_2':'b.so'}, weak=[])
+        graph = {'bin': node(['a.so','b.so'], ['open@API_2','plain','hidden','other']),
+                 'a.so': node(['b.so'], exports=['open@@API_2']),
+                 'b.so': node(['a.so'], exports=['open@@API_1','plain@@API_1','hidden@OLD']),
+                 'unused.so': node(exports=['other'])}
+        paths = {(p,n):n for p,f in graph.items() for n in f['needed']}
+        result = sr.trace_service('bin', graph, paths)
+        self.assertEqual(result['unresolved'], ['hidden','open@API_2','other'])
+        self.assertEqual(result['resolved'], {'plain':'b.so'})
+        graph['b.so']['exports'].append('open@API_2')
+        self.assertEqual(sr.trace_service('bin', graph, paths)['resolved']['open@API_2'], 'b.so')
 
     @unittest.skipUnless(os.getenv('STOCK'), 'private stock required')
     def test_staging_reproducible(self):

@@ -4,13 +4,12 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
-import re
-import subprocess
 import sys
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import module_audit, payload
+from tools.elf_audit import inspect, trace_service
 from tools.stock_image import (ROOT, MODULE_LISTS, TOUCH, compare_platform, digest,
                                inspect_vendor_boot, require, validate_ledger)
 
@@ -37,22 +36,25 @@ def audit_elf():
         else:
             require(edge['disposition'] == 'build-source-required', name)
             pending[name] += 1
-    count = 0
+    graph, services = {}, []
+    paths = {(e['consumer'].removeprefix('recovery/root/'), e['needed']):
+             e['provider'].removeprefix('recovery/root/') for e in links if 'provider' in e}
     for path, asset in assets.items():
         if asset['kind'] != 'elf':
             continue
         file = ARCHIVE/path
-        data = file.read_bytes()
-        require(digest(data) == asset['sha256'] and data[:6] == b'\x7fELF\x02\x01' and
-                data[18:20] == b'\xb7\0', 'ELF64 AArch64 '+path)
-        text = subprocess.check_output(['readelf','-dW',file], text=True, env=dict(os.environ, LC_ALL='C'))
-        for name in re.findall(r'\(NEEDED\).*?\[(.*?)\]', text):
+        key = path.removeprefix('recovery/root/')
+        executable = '/bin/' in key
+        node = graph[key] = inspect(file, executable)
+        require(node['sha256'] == asset['sha256'], path)
+        if executable:
+            services.append(key)
+        for name in node['needed']:
             actual[path, name] += 1
-        for name in re.findall(r'\(SONAME\).*?\[(.*?)\]', text):
-            require(name == file.name, 'SONAME '+path)
-        count += 1
     require(actual == expected, 'DT_NEEDED graph')
-    return dict(elf=count, providers=providers, pending=pending.total(), source_required=dict(pending))
+    return dict(elf=len(graph), providers=providers, pending=pending.total(), source_required=dict(pending),
+                files={p:n['sha256'] for p,n in graph.items()},
+                services={s:trace_service(s, graph, paths) for s in services})
 
 
 def plan_install(assets, stock, ledger):
