@@ -21,7 +21,7 @@ def digest(data):
 
 def insert(mapping, path, sha, size=40):
     if (not path or path in mapping or any(part in ('', '.', '..') for part in path.split('/'))
-            or '\\' in path or not re.fullmatch('[a-f0-9]{%d}' % size, sha)):
+            or not re.fullmatch('[A-Za-z0-9_./-]+', path) or not re.fullmatch('[a-f0-9]{%d}' % size, sha)):
         raise ValueError(f'invalid or duplicate pin: {path}')
     mapping[path] = sha
 
@@ -38,7 +38,19 @@ def parse_manifest(xml: bytes) -> dict[str, str]:
     return pins
 
 
+def load_sync_pins(locks):
+    data = (locks / 'sync.sha256').read_bytes()
+    if digest(data) != '835809c9908658cf05f66eebbcc747d325eeadc19a13eabf2c468aaa340b20b7':
+        raise ValueError('modified lock: sync.sha256')
+    pins = {}
+    for line in data.decode().splitlines():
+        sha, path = line.split()
+        insert(pins, path, sha, 64)
+    return pins
+
+
 def load_locks(locks):
+    load_sync_pins(locks)
     projects, critical, dirty, files = {}, {}, {}, {}
     for name, target, expected in [
         ('source-pins-all.txt', projects, 'c3ba512dc641269395d1620db4780c837134d41358766e7aaea19dcb39a70959'),
@@ -76,6 +88,8 @@ def diff_hash(root):
 def check_tracked(root, rev, dirty=None):
     if root.is_symlink() or not (root / '.git').exists():
         return 'missing checkout'
+    if Path(git(root, 'rev-parse', '--show-toplevel').decode().strip()).resolve() != root.resolve():
+        return 'wrong checkout root'
     if git(root, 'rev-parse', 'HEAD').decode().strip() != rev:
         return 'HEAD mismatch'
     if git(root, 'diff', '--cached', '--name-only', 'HEAD'):
@@ -127,38 +141,91 @@ def verify_post_sync(sync, locks, top):
 
 
 def verify_sync(sync, locks, top):
-    pins = {}
-    for line in (locks / 'sync.sha256').read_text().splitlines():
-        sha, path = line.split()
-        insert(pins, path, sha, 64)
+    pins = load_sync_pins(locks)
     scripts = {p: h for p, h in pins.items() if not p.startswith('manifests/')}
-    if len(scripts) != 5 or 'orangefox_sync.sh' not in scripts or len(pins) != 8:
-        return ['incomplete sync pins']
     errors = check_sync_tree(sync, SYNC, top=top)
     if errors:
         return errors
     return [p for p, h in scripts.items() if digest((sync / p).read_bytes()) != h]
 
 
-def verify_source(top: Path, sync: Path, locks: Path) -> list[str]:
+def clone_branch(path):
+    return 'main' if path == 'vendor/recovery' else 'fox_14.1'
+
+
+def valid_clone(root, path):
+    suffix = 'bootable/Recovery' if path == 'bootable/recovery' else path
+    url = git(root, 'remote', 'get-url', 'origin').decode().strip()
+    return (url.removesuffix('.git') == 'https://gitlab.com/OrangeFox/' + suffix
+            and git(root, 'branch', '--show-current').decode().strip() == clone_branch(path))
+
+
+def align_fox_clones(top, locks):
+    _, critical, _, _ = load_locks(locks)
+    observed = {}
+    for path in sorted(CLONES):
+        root = top / path
+        if root.resolve() != top.resolve()/path or not (root/'.git').is_dir() or (root/'.git').is_symlink():
+            return [path + ': invalid clone']
+        head = git(root, 'rev-parse', 'HEAD').decode().strip()
+        if not valid_clone(root, path) or check_project(root, head) or git(root, 'ls-files', '--others'):
+            return [path + ': unexpected clone state']
+        observed[path] = head
+    for path, head in observed.items():
+        root, rev = top/path, critical[path]
+        if head != rev:
+            if subprocess.run(['git', '-C', root, 'cat-file', '-e', rev+'^{commit}'],
+                              stderr=subprocess.DEVNULL).returncode:
+                git(root, 'fetch', 'origin', rev)
+            git(root, 'checkout', '-B', clone_branch(path), rev)
+        print(f'{path}: observed_head={head} locked_head={rev}')
+    return []
+
+
+def check_manifest(man):
+    ref = man.parent / 'manifest.xml'
+    if ref.is_symlink():
+        if ref.resolve() != man.resolve()/'default.xml':
+            return 'wrong manifest target'
+    else:
+        wrapper = ET.parse(ref).getroot()
+        if (wrapper.tag != 'manifest' or len(wrapper) != 1 or wrapper[0].tag != 'include'
+                or wrapper[0].attrib != {'name':'default.xml'} or len(wrapper[0])):
+            return 'wrong manifest wrapper'
+    if (git(man, 'diff', '--cached', '--name-only', 'HEAD') or git(man, 'ls-files', '--others')
+            or git(man, 'diff', '--name-status', 'HEAD') != b'M\tremove-minimal.xml\n'
+            or git(man, 'diff', '--summary', 'HEAD')
+            or any(not x.startswith(b'H ') for x in git(man, 'ls-files', '-v', '-z').split(b'\0')[:-1])):
+        return 'unexpected manifest checkout changes'
+
+
+def verify_source(top, sync, locks):
+    return inspect_source(top, sync, locks)[0]
+
+
+def inspect_source(top, sync, locks):
     try:
         projects, critical, dirty, files = load_locks(locks)
         errors = verify_post_sync(sync, locks, top)
         if errors:
-            return errors
+            return errors, {}
         manifests = top / '.repo/manifests'
         if git(manifests, 'rev-parse', 'HEAD').decode().strip() != MANIFEST:
-            return ['manifest HEAD mismatch']
-        if any((top / '.repo' / p).exists() for p in ('local_manifests', 'local_manifest.xml')):
-            return ['unexpected local manifest']
-        for line in (locks / 'sync.sha256').read_text().splitlines():
-            sha, path = line.split()
+            return ['manifest HEAD mismatch'], {}
+        if any(p.exists() or p.is_symlink() for p in (top/'.repo/local_manifests', top/'.repo/local_manifest.xml')):
+            return ['unexpected local manifest'], {}
+        failure = check_manifest(manifests)
+        if failure:
+            return [failure], {}
+        xml_hashes = {}
+        for path, sha in load_sync_pins(locks).items():
             if path.startswith('manifests/'):
                 name = Path(path).name
                 if digest(git(manifests, 'show', 'HEAD:' + name)) != sha:
                     errors.append(path + ': original')
                 expected = PATCHED_XML if name == 'remove-minimal.xml' else sha
-                if digest((manifests / name).read_bytes()) != expected:
+                xml_hashes[name] = digest((manifests / name).read_bytes())
+                if xml_hashes[name] != expected:
                     errors.append(path + ': effective')
         xml = subprocess.check_output(['repo', 'manifest', '-r', '--suppress-upstream-revision'], cwd=top)
         actual = parse_manifest(xml)
@@ -169,31 +236,50 @@ def verify_source(top: Path, sync: Path, locks: Path) -> list[str]:
             reason = check_project(root, rev, dirty.get(path))
             if reason:
                 errors.append(f'{path}: {reason}')
-            elif path in CLONES:
-                branch = 'main' if path == 'vendor/recovery' else 'fox_14.1'
-                url = git(root, 'remote', 'get-url', 'origin').decode().strip()
-                if (url.removesuffix('.git').lower() != 'https://gitlab.com/orangefox/' + path
-                        or git(root, 'branch', '--show-current').decode().strip() != branch):
-                    errors.append(path + ': wrong remote or branch')
-        errors.extend(p for p, h in files.items() if digest((top / p).read_bytes()) != h)
-        return errors
+            elif path in CLONES and not valid_clone(root, path):
+                errors.append(path + ': wrong remote or branch')
+        errors.extend(p for p, h in files.items() if not (top/p).is_file() or digest((top/p).read_bytes()) != h)
+        if errors:
+            return errors, {}
+        device = top/'device/infinix/Infinix-X6873'
+        head = git(device, 'rev-parse', 'HEAD').decode().strip()
+        if check_project(device, head):
+            return ['device checkout dirty'], {}
+        external = {k:v for k,v in critical.items() if k not in actual}
+        baseline = dict(project_heads=actual, external_heads=external, xml_sha256=xml_hashes, device_sha=head)
+        return [], dict(projects=len(actual), critical=len(critical), external=len(external), errors=0,
+                        sync_diffs=len(dirty), file_pins=len(files), baseline=baseline, manifest=MANIFEST,
+                        sync=SYNC, locks={p.name:digest(p.read_bytes()) for p in locks.iterdir()})
     except (ValueError, OSError, subprocess.CalledProcessError, ET.ParseError) as exc:
-        return [str(exc)]
+        return [type(exc).__name__], {}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    for name in ('check-locks', 'bootstrap', 'align'):
+        modes.add_argument('--'+name, action='store_true')
     for name in ('top', 'sync', 'report'):
-        parser.add_argument('--' + name, required=True, type=Path)
+        parser.add_argument('--' + name, type=Path)
     args = parser.parse_args()
-    errors = verify_source(args.top, args.sync, LOCKS)
+    load_locks(LOCKS)
+    if args.check_locks:
+        return
+    if args.bootstrap and args.sync:
+        errors = verify_bootstrap(args.sync, LOCKS)
+    elif args.align and args.top:
+        errors = align_fox_clones(args.top, LOCKS)
+    elif not (args.bootstrap or args.align) and args.top and args.sync and args.report:
+        errors, report = inspect_source(args.top, args.sync, LOCKS)
+    else:
+        parser.error('missing mode arguments')
     if errors:
         raise SystemExit('\n'.join(errors))
-    report = dict(projects=660, critical=32, external=2, sync_diffs=4, file_pins=1, errors=0,
-                  manifest=MANIFEST, sync=SYNC, locks={p.name: digest(p.read_bytes()) for p in LOCKS.iterdir()})
+    if args.bootstrap or args.align:
+        return
     with args.report.open('x') as output:
         json.dump(report, output, sort_keys=True)
-    print('projects=660 critical=32 external=2 sync_diffs=4 file_pins=1 errors=0')
+    print(' '.join(f'{key}={report[key]}' for key in ('projects','critical','external','sync_diffs','file_pins','errors')))
 
 
 if __name__ == '__main__':
