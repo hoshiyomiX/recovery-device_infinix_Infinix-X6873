@@ -203,6 +203,12 @@ def verify_source(top, sync, locks):
     return inspect_source(top, sync, locks)[0]
 
 
+def check_preflight(source, receipt):
+    if (receipt.is_symlink() or not receipt.is_file() or
+            receipt.read_bytes() != (digest(source.read_bytes())+'\n').encode('ascii')):
+        raise ValueError('missing or stale Linux product preflight')
+
+
 def check_after_lunch(top, baseline, expected_diffs):
     errors, record = inspect_source(top, None, LOCKS, post_diffs=expected_diffs)
     if errors:

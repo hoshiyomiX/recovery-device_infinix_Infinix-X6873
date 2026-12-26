@@ -13,7 +13,7 @@ class InitTests(unittest.TestCase):
         self.root = Path(d.name)
         source = Path('recovery/root')
         for f in source.rglob('*'):
-            if f.suffix in ('.rc','.xml'):
+            if f.suffix in ('.rc','.xml','.fstab'):
                 target = self.root/f.relative_to(source)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, target)

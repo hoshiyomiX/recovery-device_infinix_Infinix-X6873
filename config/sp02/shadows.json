@@ -1,4 +1,9 @@
 {
+  "system/etc/recovery.fstab": {
+    "previous": "d6e725da93b32186c60fd3ed396b3581401df7f4ec11491454b45c6598ae540c",
+    "sha256": "0cf92512ecc2868c243213c6b2b84d5aef69b9682c615235a01b1cb8a366dd54",
+    "reason": "Fox owns the recovery mount policy; first-stage remains PLATFORM"
+  },
   "system/etc/init/android.hardware.boot-service.mtk_recovery.rc": {
     "previous": "62c77cfff5d61c67f98d2a9c8a712d84af40c767d336213bae82803451c2c322",
     "sha256": "9a5cf1e32b2b23bbb1071407ecefd648b49d082357bff1a34b77f2d0eccaf608",

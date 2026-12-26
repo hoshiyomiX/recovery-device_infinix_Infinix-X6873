@@ -5,6 +5,49 @@ from pathlib import Path
 
 
 class ProductTests(unittest.TestCase):
+    def test_build_requires_matching_preflight(self):
+        from tools.fox_source import check_preflight, digest
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/'source.json'
+            receipt = root/'preflight.sha256'
+            source.write_bytes(b'first checkout')
+            with self.assertRaises(ValueError):
+                check_preflight(source,receipt)
+            receipt.write_text(digest(source.read_bytes())+'\n')
+            check_preflight(source,receipt)
+            source.write_bytes(b'different product')
+            with self.assertRaises(ValueError):
+                check_preflight(source,receipt)
+
+    def test_build_stops_on_error(self):
+        driver = Path('tools/fox-lunch.sh').resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'build/soong').mkdir(parents=True)
+            (root/'build/envsetup.sh').write_text('''
+                export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+                lunch() {
+                    export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
+                    export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
+                    export > "$receipt"
+                }
+                get_build_var() {
+                    case $1 in
+                        TARGET_DEVICE) echo Infinix-X6873 ;;
+                        TARGET_ARCH) echo arm64 ;;
+                        PRODUCT_OUT) echo out/target/product/Infinix-X6873 ;;
+                    esac
+                }
+                m() { return 17; }
+                mka() { touch built; }
+            ''')
+            soong = root/'build/soong/soong_ui.bash'
+            soong.write_text('#!/usr/bin/env bash\nexit 0\n')
+            soong.chmod(0o755)
+            result = subprocess.run(['bash',driver,root/'receipt','build'],cwd=root,capture_output=True)
+            self.assertEqual(result.returncode,17,result.stderr)
+            self.assertFalse((root/'built').exists())
     def test_lunch_driver(self):
         driver = Path('tools/fox-lunch.sh').resolve()
         with tempfile.TemporaryDirectory() as tmp:

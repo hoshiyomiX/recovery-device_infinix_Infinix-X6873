@@ -23,3 +23,13 @@ out=$(get_build_var PRODUCT_OUT)
 grep -Fxq "declare -x FOX_MANIFEST_ROOT=\"$root\"" "$receipt"
 grep -Fxq 'declare -x FOX_DEVICE_ENV="X6873"' "$receipt"
 sha256sum "$receipt"
+if [[ ${2:-preflight} == build ]]; then
+    [[ $FOX_VENDOR_BOOT_RECOVERY == 1 && $FOX_USE_DMSETUP == 1 ]]
+    [[ ${ALLOW_MISSING_DEPENDENCIES:-false} != true && ! -e $out/vendor_boot.img ]]
+    set +u
+    build/soong/soong_ui.bash --make-mode nothing >&2 || exit $?
+    m host_init_verifier checkvintf assemble_vintf >&2 || exit $?
+    mka -j"${JOBS:?}" adbd vendorbootimage >&2 || exit $?
+    set -u
+    [[ -s $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
+fi
