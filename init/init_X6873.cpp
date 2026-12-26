@@ -29,6 +29,6 @@ void vendor_load_properties()
         property_override(string("ro.product.") + prop + string("device"), "Infinix-X6873");
         property_override(string("ro.product.") + prop + string("model"), "Infinix X6873");
         property_override(string("ro.product.") + prop + string("marketname"), "Infinix GT 30 Pro");
-        property_override(string("ro.product.system.") + prop + string("device"), "Infinix GT 30 Pro");
     }
+    property_override("ro.product.system.device", "Infinix-X6873");
 }

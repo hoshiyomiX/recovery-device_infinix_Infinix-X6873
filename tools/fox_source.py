@@ -203,17 +203,31 @@ def verify_source(top, sync, locks):
     return inspect_source(top, sync, locks)[0]
 
 
-def inspect_source(top, sync, locks):
+def check_after_lunch(top, baseline, expected_diffs):
+    errors, record = inspect_source(top, None, LOCKS, post_diffs=expected_diffs)
+    if errors:
+        return errors
+    return [] if record['baseline'] == baseline else ['SOURCE-DRIFT']
+
+
+def inspect_source(top, sync, locks, *, post_diffs=None):
     try:
         projects, critical, dirty, files = load_locks(locks)
-        errors = verify_post_sync(sync, locks, top)
+        errors = [] if post_diffs is not None else verify_post_sync(sync, locks, top)
         if errors:
             return errors, {}
         manifests = top / '.repo/manifests'
         if git(manifests, 'rev-parse', 'HEAD').decode().strip() != MANIFEST:
             return ['manifest HEAD mismatch'], {}
-        if any(p.exists() or p.is_symlink() for p in (top/'.repo/local_manifests', top/'.repo/local_manifest.xml')):
-            return ['unexpected local manifest'], {}
+        local = top/'.repo/local_manifests'
+        legacy = top/'.repo/local_manifest.xml'
+        if (legacy.exists() or legacy.is_symlink() or local.is_symlink() or
+                (local.exists() and (post_diffs is None or not local.is_dir() or any(local.iterdir())))):
+            return ['unexpected local manifest' if post_diffs is None else 'LOCAL-MANIFEST'], {}
+        if post_diffs is not None:
+            if not dirty.keys() <= post_diffs.keys() <= (projects | critical).keys():
+                return ['invalid postimage set'], {}
+            dirty = post_diffs
         failure = check_manifest(manifests)
         if failure:
             return [failure], {}

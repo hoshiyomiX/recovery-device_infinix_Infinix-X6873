@@ -24,3 +24,17 @@ python3 -B tools/fox_source.py --top "$A" --sync "$SYNC" --report "$AUDIT/source
 
 Use an empty audit directory. A failed check blocks the build. The offline
 tests (`python3 -B -m unittest discover -s tests`) do not validate a live checkout.
+
+## Local product preflight
+
+On a dedicated Linux x86_64 host with a fresh Android tree, run from `$A`:
+
+```sh
+SYNC="$SYNC" STOCK="$STOCK" AUDIT="$AUDIT" JOBS=4 bash device/infinix/Infinix-X6873/tools/build-fox.sh preflight
+```
+
+Use absolute paths, an empty private audit directory, a clean home, and the
+reviewed SP02 stock candidate. The driver runs source verification itself,
+reserves `/tmp/X6873` exclusively, and checks the checkout again after lunch.
+`PASS-PREFLIGHT` covers product resolution only. `config/sp02/identity.json`
+describes the target firmware, not properties to inject into the build.

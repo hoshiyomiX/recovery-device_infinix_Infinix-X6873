@@ -72,6 +72,24 @@ class SyncTests(unittest.TestCase):
     def verify(self):
         return fox.verify_source(self.top, self.sync, fox.LOCKS)
 
+    def test_lunch_keeps_checkout(self):
+        self.fixture()
+        errors, record = fox.inspect_source(self.top, self.sync, fox.LOCKS)
+        self.assertEqual(errors, [])
+        dirty = fox.load_locks(fox.LOCKS)[2]
+        def after():
+            return fox.check_after_lunch(self.top, record['baseline'], dirty)
+        local = self.top/'.repo/local_manifests'
+        local.mkdir()
+        self.assertIn('unexpected local manifest', self.verify())
+        self.assertEqual(after(), [])
+        extra = local/'roomservice.xml'
+        extra.touch()
+        self.assertIn('LOCAL-MANIFEST', after())
+        extra.unlink()
+        (self.top/'system/core/file').write_text('changed')
+        self.assertIn('system/core: unexpected working diff', after())
+
     def test_missing_external_after_valid_sync(self):
         self.fixture()
         errors, record = fox.inspect_source(self.top, self.sync, fox.LOCKS)

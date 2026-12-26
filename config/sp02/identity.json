@@ -1,0 +1,12 @@
+{
+  "device": "Infinix-X6873",
+  "product": "twrp_X6873",
+  "release_config": "ap2a",
+  "variant": "eng",
+  "firmware": "X6873-16.3.0.160SP02(OP003PF001AZ)",
+  "incremental": "301600013",
+  "system_release": 16,
+  "vendor_sdk": 34,
+  "spl": "2026-10-05",
+  "kernel": "6.1.157-android14-11-ga8b0b542991e-ab15601211"
+}
