@@ -1,11 +1,46 @@
 import os
 import subprocess
 import unittest
+import tempfile
+import json
+from pathlib import Path
 from tools.ci.runner import budget
 from tools.ci.report import public_report
 
 
 class PilotTests(unittest.TestCase):
+    def test_budget_edges(self):
+        for phase,disk,inodes in [('build',60,1000000),('post-sync',28,300000)]:
+            sample = dict(cpu=8, ram_bytes=12<<30, free_bytes=disk<<30, free_inodes=inodes)
+            self.assertEqual(budget(sample,phase)['jobs'],3)
+            self.assertEqual(budget(dict(sample,ram_bytes=16<<30),phase)['jobs'],4)
+            for key in ('ram_bytes','free_bytes','free_inodes'):
+                self.assertEqual(budget({**sample,key:sample[key]-1},phase)['gap'],{key:1})
+
+    def test_cgroup_limit(self):
+        from tools.ci.runner import effective_limits
+        with tempfile.TemporaryDirectory() as tmp:
+            cg = Path(tmp)
+            (cg/'cpu.max').write_text('200000 100000')
+            (cg/'memory.max').write_text(str(8<<30))
+            self.assertEqual(effective_limits(cg,8,16<<30),(2,8<<30))
+
+    def test_failed_measurement_stops_next_stage(self):
+        from tools.ci.runner import record
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'audit').mkdir()
+            with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
+                record(root,'build','before-sync',dict(cpu=4,ram_bytes=16<<30,free_inodes=1000000,free_bytes=40<<30))
+            data = json.loads((root/'audit/before-sync.json').read_bytes())
+            self.assertEqual(data['gap'],{'free_bytes':20<<30})
+
+    def test_no_privileged_setup_on_wrong_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(['bash','tools/ci/prepare.sh',tmp,'build'], capture_output=True,
+                                    env={'PATH':os.environ['PATH'],'RUNNER_KIND':'self-hosted'})
+            self.assertIn(b'INVALID-RUNNER', result.stderr)
+
     def test_source_budget(self):
         sample = dict(cpu=4, ram_bytes=6 << 30, free_inodes=700000, free_bytes=36 << 30)
         self.assertTrue(budget(sample, 'source')['ok'])
