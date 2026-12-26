@@ -22,13 +22,23 @@ module ABI and actual provider closure have been reviewed. The result is
 Review compares CPIO metadata in memory. It requires empty PLATFORM and a single
 RECOVERY, and checks the six reviewed file replacements against stock. Unknown
 collisions stop review. A `ramdisk.seed.json` is an inventory, never an approval.
+Check `effective_errors` even when inventory creation succeeds. Review projects
+regular files and the approved `/etc` alias into a private temporary directory.
+It checks the pinned stock DTB, fstab ownership, init services, ueventd rules,
+VINTF and ELF dependencies. Other symlinks are not recreated; projected files
+retain executable intent only. Strict checks and repack reject reported errors.
 Compare two clean builds, account for every delta, and inspect the actual generic
 ramdisk, DT overrides, effective fstab, linker namespaces, init imports, service
 registration and VINTF using the matching Android tools and firmware matrices.
 No reviewed `config/sp02/ramdisk.manifest` exists yet.
 
-The repack tool only checks prerequisites and estimates space; it cannot create an
-image. A matching stock digest does not authenticate the external AVB chain.
+The repack CLI checks prerequisites and estimates space; it cannot create an
+image. `check_image.py --strict --stock "$STOCK" --built "$BUILT" --final "$FINAL" --audit "$AUDIT"`
+compares an existing candidate against the pinned base and exact compressed
+RECOVERY. It checks header, PLATFORM, padding, DTB, fragment table, footer,
+descriptor digest and normalized vbmeta. The manifest must bind both image inputs,
+the recovery fragment, merged entries and reasons for changes including removals.
+A matching stock digest does not authenticate the external AVB chain.
 Strict verification stays blocked pending that trust decision, a reviewed final
 manifest and independent verification of the signed output. Never reuse a stock
 footer or treat a geometry estimate as signing space approval.

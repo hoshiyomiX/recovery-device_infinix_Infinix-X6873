@@ -54,7 +54,7 @@ def legacy_lz4(data):
     return bytes(output)
 
 
-def cpio_entries(data, *, include_module_lists=False):
+def cpio_entries(data, *, include_module_lists=False, bodies=None):
     entries, seen = [], {}
     pos = 0
     while pos+110 <= len(data):
@@ -83,6 +83,8 @@ def cpio_entries(data, *, include_module_lists=False):
         kind = {stat.S_IFREG:'file', stat.S_IFDIR:'dir', stat.S_IFLNK:'symlink'}.get(stat.S_IFMT(mode))
         require(kind and (kind != 'dir' or not size) and (kind != 'file' or links == 1), 'entry type')
         seen[name] = kind
+        if bodies is not None and kind == 'file':
+            bodies[name] = body
         entry = dict(path=name, type=kind, mode=mode, uid=uid, gid=gid, size=size, sha256=digest(body))
         if include_module_lists and name in MODULE_LISTS:
             require(kind == 'file' and size < 1 << 20, 'module list')

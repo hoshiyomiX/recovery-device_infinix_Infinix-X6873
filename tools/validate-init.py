@@ -180,7 +180,7 @@ def analyze_root(root: Path, hardware: str, *, effective=False) -> dict:
 
     try:
         for relative, record in json.loads((BASE/'config/sp02/shadows.json').read_text()).items():
-            if hashlib.sha256((root/relative).read_bytes()).hexdigest() != record['sha256']:
+            if not (root/relative).is_file() or hashlib.sha256((root/relative).read_bytes()).hexdigest() != record['sha256']:
                 errors.append('changed PLATFORM shadow '+relative)
         if effective:
             parse(root/'system/etc/init/hw/init.rc')

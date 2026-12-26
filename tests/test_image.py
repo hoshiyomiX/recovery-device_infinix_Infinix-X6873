@@ -1,3 +1,6 @@
+import hashlib
+import os
+from pathlib import Path
 import struct
 import unittest
 from test_stock_image import member
@@ -23,6 +26,114 @@ def intermediate(platform=b'', types=(1,2), dtb=0):
 
 
 class ImageTests(unittest.TestCase):
+    def test_effective_service_and_link_checks(self):
+        from tools.check_image import effective_errors
+        def check(service, target=b'system/etc'):
+            raw = (member(b'system/etc/init/hw/init.rc',data=service) +
+                   member(b'etc',0o120777,target) + member(b'TRAILER!!!'))
+            return effective_errors({e['path']:e for e in cpio_entries(raw)},(raw,),{},[])
+        service = b'service test /system/bin/unavailable\n'
+        self.assertIn('missing executable /system/bin/unavailable',check(service))
+        self.assertIn('duplicate service test',check(service*2))
+        with self.assertRaisesRegex(ValueError,'alias'):
+            check(service,b'/unreviewed')
+
+    @unittest.skipUnless(os.getenv('STOCK'), 'requires private stock input')
+    def test_stock_dt_evidence(self):
+        from tools.check_image import stock_dt_entries
+        dtb = Path(os.environ['STOCK']).read_bytes()[32333824:32734984]
+        self.assertEqual(stock_dt_entries(dtb),[])
+        with self.assertRaises(ValueError):
+            stock_dt_entries(dtb[:-6]+b'fstab\0')
+
+    def test_relocated_layout(self):
+        from tools.repack_vendor_boot import compare_layout
+        from tools.stock_image import digest
+        # Synthetic layout with zero-filled regions. It is not an Android boot image.
+        def layout(fragment, end):
+            data = bytearray(67108864)
+            struct.pack_into('<I',data,24,29206137+len(fragment))
+            data[4096+29206137:4096+29206137+len(fragment)] = fragment
+            struct.pack_into('<I',data,end-4096+108,len(fragment))
+            struct.pack_into('>4sIIQQI',data,end,b'AVB0',1,0,0,256,0)
+            struct.pack_into('>QQ',data,end+96,0,208)
+            struct.pack_into('>QQQ32s4I',data,end+256,2,192,end,b'sha256',11,32,32,0)
+            data[end+388:end+399] = b'vendor_boot'
+            h = hashlib.sha256(bytes(32))
+            h.update(memoryview(data)[:end])
+            data[end+431:end+463] = h.digest()
+            struct.pack_into('>4sIIQQQ28x',data,len(data)-64,b'AVBf',1,0,end,end,512)
+            return data
+        before = layout(bytes(3121048),32739328)
+        after = layout(bytes(3125144),32743424)
+        compare_layout(before,after,bytes(3125144))
+        after[-64:] = before[-64:]
+        with self.assertRaisesRegex(ValueError,'footer'):
+            compare_layout(before,after,bytes(3125144))
+    def test_intermediate_avb(self):
+        from tools.check_image import inspect_intermediate
+        body = intermediate()
+        vb = bytearray(512)
+        struct.pack_into('>4sIIQQI',vb,0,b'AVB0',1,0,0,256,0)
+        struct.pack_into('>QQ',vb,96,0,208)
+        struct.pack_into('>QQQ32s4I',vb,256,2,192,len(body),b'sha256',11,32,32,0)
+        vb[388:399] = b'vendor_boot'
+        vb[431:463] = hashlib.sha256(bytes(32)+body).digest()
+        footer = struct.pack('>4sIIQQQ28x',b'AVBf',1,0,len(body),len(body),len(vb))
+        image = body + bytes(vb) + footer
+        self.assertEqual(inspect_intermediate(image)[0]['path'],'init')
+        for offset in (28,len(body)+431,-64,-1):
+            damaged = bytearray(image)
+            damaged[offset] ^= 1
+            with self.assertRaises(ValueError):
+                inspect_intermediate(bytes(damaged))
+    def test_unaccounted_intermediate_bytes(self):
+        from tools.check_image import inspect_intermediate
+        for offset in (2128,8192+216,8192+44,8192+108+44):
+            data = bytearray(intermediate())
+            data[offset] = 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                inspect_intermediate(bytes(data))
+        with self.assertRaises(ValueError):
+            inspect_intermediate(intermediate()+b'unreviewed trailer')
+
+    def test_review_binds_removed_files_and_build(self):
+        from tools.check_image import verify_manifest
+        seed = dict(status='SEED',entries={'init':{'uid':0}},stock_sha256='a'*64,
+                    built_sha256='b'*64,recovery_sha256='c'*64,
+                    recovery_changes={'old.rc':{'before':{'uid':0},'after':None}})
+        final = dict(seed,status='FINAL',reasons={'init':'entrypoint','old.rc':'obsolete service'})
+        verify_manifest(final,seed)
+        for change in (dict(status='SEED'),dict(reasons={'init':'ok'}),dict(built_sha256='d'*64),
+                       dict(reasons={'*':'everything'}),dict(recovery_changes={}),dict(entries={})):
+            with self.assertRaises(ValueError):
+                verify_manifest(dict(final,**change),seed)
+
+    @unittest.skipUnless(os.getenv('STOCK'), 'requires private stock input')
+    def test_stock_layout_corruption(self):
+        from tools.repack_vendor_boot import compare_layout, verify_repack
+        from tools.stock_image import inspect_vendor_boot
+        path = Path(os.environ['STOCK'])
+        inspect_vendor_boot(path)
+        base = path.read_bytes()
+        data = bytearray(base)
+        recovery = base[4096+29206137:4096+32327185]
+        compare_layout(base,data,recovery)
+        with self.assertRaisesRegex(ValueError,'unchanged'):
+            verify_repack(base,data,recovery)
+        for offset,field in ((28,'header'),(2124,'header'),(4096,'PLATFORM'),
+                             (4096+29206137,'RECOVERY'),(32333824,'DTB'),
+                             (32735232+44,'table'),(32735232+108+44,'table'),
+                             (32735232+216,'table'),(32739328+256+175,'digest'),
+                             (32739328+120,'vbmeta'),(-64,'footer'),(-1,'footer')):
+            data[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError,field):
+                compare_layout(base,data,recovery)
+            data[offset] ^= 1
+        with self.assertRaisesRegex(ValueError,'stock'):
+            verify_repack(intermediate(),data,recovery)
+        with self.assertRaisesRegex(ValueError,'size'):
+            compare_layout(base,memoryview(data)[:-1],recovery)
     def test_intermediate_is_not_stock(self):
         from tools.check_image import inspect_intermediate
         self.assertEqual(inspect_intermediate(intermediate())[0]['path'],'init')
