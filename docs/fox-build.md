@@ -114,3 +114,33 @@ fail the check. The only supported interpreter alias is bootstrap/linker64
 pointing to the normal system linker. Review weak imports, actual namespace
 configuration, `dlopen` targets and runtime behavior separately. A passing
 static check does not prove the service starts.
+
+### T6 mount policy
+
+Run `python3 -B tools/check_fstab.py --stock "$STOCK" --root recovery/root`.
+The pinned SP02 first-stage fstab is byte-identical to the archived vendor
+reference. PLATFORM supplies it. Recovery intentionally shadows PLATFORM's
+`system/etc/recovery.fstab` with the device file; the prepare hook checks both
+that file and `twrp.flags` against the packaged copies before writing anything.
+It records the old and new recovery fstab hashes in `owners.json`.
+
+The source check compares parsed rows in order, including EROFS before ext4,
+and removes `check`, `formattable` and `resize` from the SP02 F2FS policy.
+Fox owns metadata and userdata. Optional `tranfs` is not a decryption prerequisite.
+No second late mount, legacy TEE provisioning, or raw image actions are enabled
+by the device overlay. The three boot entries are comments until T9. The old
+USB storage fallback included the whole UFS `/dev/block/sda`; reintroducing
+USB storage needs a verified removable-device path.
+
+Read-only X6873 build 301600013 slot `_a` observations: `blockdev --getsize64`
+reported 12967088128 bytes for super. `lpdump --slot=0` reported metadata 10.2,
+three metadata slots, `virtual_ab_device`, and maximum 12964990976 bytes for
+`main_a`. COW entries were present. An empty `/metadata/ota/state` alone cannot
+establish idle merge status; `bootctl get-snapshot-merge-status` could not
+obtain the HAL. Do not infer flash readiness from the source check.
+
+T10 must call `check_fstabs(root, platform_hashes, dt_entries, merged=True)`
+on the combined tree with actual DT evidence, not a placeholder empty list.
+All DT fstab overrides currently require review. The source check cannot prove
+the compiled parser's choices, mapper creation, mount failure behavior or CE.
+T7 must supply a verified persist mount and gated Trustonic startup.

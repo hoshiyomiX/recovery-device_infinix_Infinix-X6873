@@ -8,7 +8,7 @@ import sys
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import module_audit, payload
+from tools import check_fstab, module_audit, payload
 from tools.elf_audit import inspect, trace_service
 from tools.stock_image import (ROOT, MODULE_LISTS, TOUCH, compare_platform, digest,
                                inspect_vendor_boot, require, validate_ledger)
@@ -100,10 +100,18 @@ def plan_install(assets, stock, ledger):
             for name,data in sorted(plan)]
 
 
-def checked_plan(stock_path):
+def checked_plan(stock_path, output=None):
     errors = payload.verify_archive(ARCHIVE)
     require(not errors, str(errors))
     stock = inspect_vendor_boot(stock_path, include_module_lists=True)
+    platform = {e['path']:e['sha256'] for e in stock['entries']['platform'] if e['type'] == 'file'}
+    source = ROOT/'recovery/root'
+    for tree in [source] if output is None else [source, output]:
+        errors = check_fstab.check_fstabs(tree, platform, [], merged=False)
+        require(not errors, '; '.join(errors))
+    if output is not None:
+        for name in (check_fstab.RECOVERY, check_fstab.FLAGS):
+            require((output/name).read_bytes() == (source/name).read_bytes(), 'output drift '+name)
     ledger = json.loads((ROOT/'config/sp02/install.json').read_bytes())
     return plan_install(payload.load_assets(ARCHIVE), stock, ledger)
 
@@ -143,8 +151,11 @@ def main():
         require(audit.is_dir() and audit == audit.resolve() and not audit.is_relative_to(root), 'audit path')
         receipt = audit/'owners.json'
         require(not receipt.exists() and not receipt.is_symlink(), 'stale owners')
-    plan = checked_plan(args.stock)
+    plan = checked_plan(args.stock, args.root)
     report = dict(scope='touch-only', elf=audit_elf(),
+                  fstab_shadow=dict(destination=check_fstab.RECOVERY, owner='fox:device',
+                                    previous=check_fstab.SHADOW_SHA,
+                                    sha256=digest((ROOT/'recovery/root'/check_fstab.RECOVERY).read_bytes())),
                   owners=[{k:v for k,v in item.items() if k != 'data'} for item in plan])
     if args.apply:
         stage(root, plan)

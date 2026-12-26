@@ -70,6 +70,17 @@ all:
                                       input=makefile, text=True, cwd=top, capture_output=True)
             self.assertNotEqual(prepare('').returncode, 0)
             self.assertFalse((top/'next-step').exists())
+            etc = root/'system/etc'
+            etc.mkdir(parents=True)
+            for name in ('recovery.fstab','twrp.flags'):
+                shutil.copy(Path('recovery/root/system/etc')/name, etc/name)
+            fstab = etc/'recovery.fstab'
+            original = fstab.read_bytes()
+            fstab.write_bytes(original+b'# unexpected second producer\n')
+            self.assertNotEqual(prepare(os.environ['STOCK']).returncode, 0)
+            self.assertFalse((top/'next-step').exists())
+            self.assertFalse((root/'lib/modules').exists())
+            fstab.write_bytes(original)
             result = prepare(os.environ['STOCK'])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((top/'next-step').exists())

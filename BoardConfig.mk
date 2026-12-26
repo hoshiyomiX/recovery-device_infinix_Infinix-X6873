@@ -68,16 +68,27 @@ BOARD_AVB_ENABLE := true
 
 # Partitions configs
 BOARD_FLASH_BLOCK_SIZE := 262144 # (BOARD_KERNEL_PAGESIZE * 64)
-BOARD_MAIN_SIZE := 9659482112 # (BOARD_SUPER_PARTITION_SIZE - 4194304) 4MiB
-BOARD_SUPER_PARTITION_SIZE := 9663676416 # TODO: Fix hardcoded value
+# X6873 SP02 301600013: lpdump main_a maximum and physical super size.
+BOARD_MAIN_SIZE := 12964990976
+BOARD_SUPER_PARTITION_SIZE := 12967088128
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 67108864
 BOARD_USES_METADATA_PARTITION := true
 BOARD_SUPER_PARTITION_GROUPS := main
 BOARD_MAIN_PARTITION_LIST += \
+    odm \
     odm_dlkm \
     product \
     system \
+    system_dlkm \
     system_ext \
+    tr_carrier \
+    tr_company \
+    tr_manifest \
+    tr_misc \
+    tr_overlayfs \
+    tr_preload \
+    tr_product \
+    tr_region \
     vendor \
     vendor_dlkm
 
