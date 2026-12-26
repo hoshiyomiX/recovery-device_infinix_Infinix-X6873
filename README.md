@@ -20,14 +20,23 @@ Camera                  | 108 MP (wide), 8 MP (ultrawide); 13 MP (front)
 
 ![ Infinix GT 30 Pro ](https://fdn2.gsmarena.com/vv/pics/infinix/infinix-gt30-pro-1.jpg "Infinix GT 30 Pro")
 
-## Features
+## OrangeFox 14.1 · X6873 SP02
 
-Works:
+**Source validation only.** No verified recovery image or recovery hardware results
+are available. BootControl and snapshot state are unresolved. Raw boot operations,
+slot switching and package installation are blocked in this profile.
+
+[Build prerequisites](docs/fox-build.md) · [Image review](docs/image-review.md) ·
+[Hardware acceptance](docs/hardware-sp02.md)
+
+## Legacy recovery features
+
+Previously reported on the legacy tree; unverified on this OrangeFox branch:
 
 - [X] Display
 - [X] Touch
 - [X] ADB
-- [X] Fasbootd
+- [X] Fastbootd
 - [X] Flashing
 - [X] MTP
 - [X] Sideload
@@ -35,7 +44,7 @@ Works:
 - [ ] USB OTG
 - [ ] Vibrator
 
-## Building
+## Legacy build commands
 ### TWRP, PBRP
 _Lunch_ command :
 
@@ -43,7 +52,7 @@ _Lunch_ command :
 lunch twrp_X6873-eng && mka vendorbootimage
 ```
 
-### SHRP, OrangeFox
+### SHRP
 _Lunch_ command :
 
 ```
