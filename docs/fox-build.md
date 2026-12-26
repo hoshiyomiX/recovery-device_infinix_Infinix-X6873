@@ -1,5 +1,20 @@
 # X6873 OrangeFox 14.1 source preflight
 
+For owner dispatch see [GitHub Actions](fox-ci.md). CI uses a pinned PLATFORM
+metadata index. Its ordered references let the donor archive reconstruct five
+stock module lists, including repeats. The index contains no stock image or
+module bodies. To verify parity privately, export a new index outside the repo
+and compare both staging paths before reviewing any pin changes:
+
+```bash
+python3 -B tools/stock_image.py --stock "$STOCK" --report "$AUDIT/stock.json" --export-index "$AUDIT/index.json"
+python3 -B tools/stage_recovery.py --check --stock "$STOCK" --compare-index "$AUDIT/index.json"
+```
+
+Require `plan_diff=0`, `staged_diff=0`, six destinations and matching pins in
+`config/sp02/stock.json`. Keep both exports private. The CI preflight receipt
+does not replace the stock-backed local preflight below.
+
 The two `config/fox-14.1/source-pins*.txt` inventories are unmodified from
 [sohamxda7/device_infinix_mt6878_common](https://github.com/sohamxda7/device_infinix_mt6878_common/tree/bdc27ec47b20eee154bd88ef40b8c3ff7fe80a98).
 They describe Android build sources only. Device assets must come from X6873 SP02.

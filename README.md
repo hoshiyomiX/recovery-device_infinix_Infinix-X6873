@@ -1,6 +1,10 @@
 ## Infinix GT 30 Pro (_X6873_)
 ## Recovery device tree (TWRP, PBRP, OrangeFox, SHRP)
 
+OrangeFox 14.1 SP02: [manual GitHub Actions build](docs/fox-ci.md) ·
+[private image review](docs/image-review.md). The CI artifact is a JSON report only.
+The first full dispatch and hardware acceptance are pending.
+
 ## Device specifications
 
 Device                  | Infinix GT 30 Pro

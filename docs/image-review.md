@@ -1,6 +1,12 @@
 # X6873 private image review
 
-The public workflow checks source only. A local Linux x86_64 rehearsal needs a fresh
+The [manual workflow](fox-ci.md) checks an indexed intermediate only. Its
+`recovery_sha256` identifies the executable, `fragment_sha256` the compressed
+fragment and `ramdisk_sha256` the uncompressed CPIO. In a private SEED,
+`recovery_sha256` identifies the compressed fragment. CI cannot approve the
+merged root, AVB trust or hardware acceptance.
+
+A local Linux x86_64 rehearsal needs a fresh
 locked checkout, private `STOCK`, `SYNC`, `JOBS`, and a new private `AUDIT` directory
 outside the checkout. First run [product preflight](fox-build.md) on Linux. Set
 `PREFLIGHT` to that successful audit directory and use a separate fresh checkout
