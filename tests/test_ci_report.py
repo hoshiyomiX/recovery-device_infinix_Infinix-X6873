@@ -77,6 +77,7 @@ class ReportTests(unittest.TestCase):
                 report = public_report(audit,failed)
                 self.assertEqual(report.get('checkpoint'),expected)
                 self.assertEqual(report['reason'],'PREFLIGHT')
+                self.assertEqual(public_report(dict(audit,phase='lunch'),failed).get('checkpoint'),expected)
                 self.assertNotIn('PRIVATE',json.dumps(report))
                 self.assertNotIn('checkpoint',public_report(dict(audit,phase='graph'),failed))
 

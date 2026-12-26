@@ -19,6 +19,9 @@ fox_checkpoint manifest-root
 [[ ${FOX_MANIFEST_ROOT:-} == "$root" ]] || exit 1
 fox_checkpoint stale-receipt
 [[ ! -e $receipt && ! -L $receipt ]] || exit 1
+fox_checkpoint dependencies
+# The pinned OrangeFox envsetup exports true, overriding the driver's policy.
+export ALLOW_MISSING_DEPENDENCIES=false || exit 1
 fox_checkpoint lunch
 lunch twrp_X6873-ap2a-eng >&2
 rc=$?
@@ -54,11 +57,17 @@ grep -Fxq 'declare -x FOX_DEVICE_ENV="X6873"' "$receipt"
 fox_checkpoint receipt-hash
 sha256sum "$receipt"
 if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
+    fox_checkpoint fox-flags
     [[ $FOX_VENDOR_BOOT_RECOVERY == 1 && $FOX_USE_DMSETUP == 1 ]]
-    [[ ${ALLOW_MISSING_DEPENDENCIES:-false} != true && ! -e $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
+    fox_checkpoint dependencies
+    [[ $ALLOW_MISSING_DEPENDENCIES == false ]]
+    grep -Fxq 'declare -x ALLOW_MISSING_DEPENDENCIES="false"' "$receipt"
+    fox_checkpoint stale-output
+    [[ ! -e $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
     opts=()
     if [[ $2 == ci-build ]]; then
         helper=(python3 -B device/infinix/Infinix-X6873/tools/ci/build.py)
+        fox_checkpoint patched-source
         "${helper[@]}" preflight --patched --top "$root" --audit "$X6873_AUDIT"
         opts=(X6873_CI=1 "X6873_AUDIT=$X6873_AUDIT")
         umask 022

@@ -1,6 +1,12 @@
 # OrangeFox X6873: manual SP02 build
 
-**Both capacity checks passed; build stopped at `PREFLIGHT`.**
+**Preflight passed; build stopped during the second lunch session.**
+[Fifth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52011369858)
+on `04ad8d1` passed preflight, patch replay and the pre-Soong disk check.
+The report identified `lunch` without a substage. The pinned OrangeFox setup
+overrides `ALLOW_MISSING_DEPENDENCIES` to `true`; the driver now restores
+`false` before lunch and checks both the shell and exported build receipt.
+
 [Fourth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52008337850)
 on `1e7e2e0` reached the `device` checkpoint after lunch. The pinned
 `build/make` `get_build_var` reproduced exit 1 locally: it reads

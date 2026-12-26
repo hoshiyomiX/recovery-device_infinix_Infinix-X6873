@@ -13,7 +13,8 @@ else:
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect')
 CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
                'product','release','variant','device','arch','product-out','receipt',
-               'receipt-root','receipt-device','receipt-hash','checksum','source-recheck')
+               'receipt-root','receipt-device','receipt-hash','checksum','source-recheck',
+               'fox-flags','dependencies','stale-output','patched-source')
 TEXT_FIELDS = ('phase','reason','checkpoint')
 PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
 SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
@@ -86,7 +87,7 @@ def public_report(audit, run):
             phase = audit.get('phase') if stage=='compile' else stage
             report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
             if outcome=='failure':
-                if phase=='preflight' and audit.get('checkpoint') in CHECKPOINTS:
+                if phase in ('preflight','lunch') and audit.get('checkpoint') in CHECKPOINTS:
                     report['checkpoint'] = audit['checkpoint']
                 reason = {'source':'SOURCE-DRIFT','preflight':'PREFLIGHT','patch':'PATCH',
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())

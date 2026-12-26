@@ -7,6 +7,40 @@ import unittest
 
 
 class BuildTests(unittest.TestCase):
+    def test_fox_setup_cannot_enable_missing_dependencies(self):
+        driver = Path('tools/fox-lunch.sh').resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'build').mkdir()
+            (root/'build/envsetup.sh').write_text('''
+export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
+export ALLOW_MISSING_DEPENDENCIES=true
+lunch() {
+    [[ $ALLOW_MISSING_DEPENDENCIES == false ]] || return 18
+    export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
+    export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
+    export ALLOW_MISSING_DEPENDENCIES=$AFTER_LUNCH
+    export > "$PWD/receipt"
+}
+get_build_var() {
+    case $1 in
+        TARGET_DEVICE) echo Infinix-X6873 ;;
+        TARGET_ARCH) echo arm64 ;;
+        PRODUCT_OUT) echo out/target/product/Infinix-X6873 ;;
+    esac
+}
+''')
+            receipt = root/'receipt'
+            for mode,value,expected in [('preflight','false',0),('ci-build','true',1)]:
+                receipt.unlink(missing_ok=True)
+                proc = subprocess.run(['bash',driver,receipt,mode],cwd=root,capture_output=True,
+                                      env=dict(PATH=os.environ['PATH'],ALLOW_MISSING_DEPENDENCIES='false',
+                                               AFTER_LUNCH=value,X6873_AUDIT=str(root)))
+                self.assertEqual(proc.returncode,expected,proc.stderr)
+                self.assertIn(f'declare -x ALLOW_MISSING_DEPENDENCIES="{value}"',receipt.read_text())
+                if value == 'true':
+                    self.assertEqual((root/'checkpoint').read_text().strip(),'dependencies')
+
     def test_lunch_queries_after_android_destroys_cache(self):
         driver = Path('tools/fox-lunch.sh').resolve()
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +77,7 @@ get_build_var() {
             for script,expected,code in [
                 ('return 13','envsetup',13),
                 ('true','device-env',1),
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nreadonly ALLOW_MISSING_DEPENDENCIES=true\nlunch() { return 19; }','dependencies',1),
                 ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { echo PRIVATE; return 17; }','lunch',17),
                 ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { export TARGET_PRODUCT=wrong; }','product',1)]:
                 (root/'build/envsetup.sh').write_text(script)
