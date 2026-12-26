@@ -23,13 +23,23 @@ out=$(get_build_var PRODUCT_OUT)
 grep -Fxq "declare -x FOX_MANIFEST_ROOT=\"$root\"" "$receipt"
 grep -Fxq 'declare -x FOX_DEVICE_ENV="X6873"' "$receipt"
 sha256sum "$receipt"
-if [[ ${2:-preflight} == build ]]; then
+if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     [[ $FOX_VENDOR_BOOT_RECOVERY == 1 && $FOX_USE_DMSETUP == 1 ]]
-    [[ ${ALLOW_MISSING_DEPENDENCIES:-false} != true && ! -e $out/vendor_boot.img ]]
+    [[ ${ALLOW_MISSING_DEPENDENCIES:-false} != true && ! -e $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
+    opts=()
+    if [[ $2 == ci-build ]]; then
+        helper=(python3 -B device/infinix/Infinix-X6873/tools/ci/build.py)
+        "${helper[@]}" preflight --patched --top "$root" --audit "$X6873_AUDIT"
+        opts=(X6873_CI=1 "X6873_AUDIT=$X6873_AUDIT")
+        umask 022
+    fi
     set +u
-    build/soong/soong_ui.bash --make-mode nothing >&2 || exit $?
-    m host_init_verifier checkvintf assemble_vintf >&2 || exit $?
-    mka -j"${JOBS:?}" adbd vendorbootimage >&2 || exit $?
+    build/soong/soong_ui.bash --make-mode nothing "${opts[@]}" >&2 || exit $?
+    m host_init_verifier checkvintf assemble_vintf "${opts[@]}" >&2 || exit $?
+    if [[ $2 == ci-build ]]; then
+        "${helper[@]}" graph --top "$root" --audit "$X6873_AUDIT" >&2 || exit $?
+    fi
+    mka -j"${JOBS:?}" adbd vendorbootimage "${opts[@]}" >&2 || exit $?
     set -u
     [[ -s $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
 fi

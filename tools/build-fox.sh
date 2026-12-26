@@ -1,18 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 1 && ( $1 == preflight || $1 == build ) && $(uname -sm) == 'Linux x86_64' ]]
+[[ $# == 1 && ( $1 == preflight || $1 == build || $1 == ci-build ) && $(uname -sm) == 'Linux x86_64' ]]
 top=$(pwd -P)
 device=$top/device/infinix/Infinix-X6873
 [[ $(realpath "$0") == "$device/tools/build-fox.sh" ]]
-[[ ${JOBS:?} =~ ^[1-9][0-9]*$ && ${SYNC:?} == /* && ${AUDIT:?} == /* && ${STOCK:?} == /* ]]
-[[ -d $AUDIT && -f $STOCK && ! -L $STOCK ]]
+[[ ${JOBS:?} =~ ^[1-9][0-9]*$ && ${SYNC:?} == /* && ${AUDIT:?} == /* && -d $AUDIT ]]
 umask 077
-[[ $(sha256sum < "$STOCK") == '74c0fded4c145a93502c8c4562d0e25ae537d8184e32a60ec02ff0e451505cf7  -' ]]
+if [[ $1 == ci-build ]]; then
+    [[ ! -v STOCK && ! -v X6873_STOCK && ! -v PREFLIGHT && ! -v X6873_INDEX && $JOBS -le 4 ]]
+    [[ $AUDIT == "${top%/*}/audit" && $(realpath "$AUDIT") == "$AUDIT" && ! -e out && ! -L out ]]
+    [[ ${EXPECTED_SHA:?} =~ ^[a-f0-9]{40}$ && $(git -C "$device" rev-parse HEAD) == "$EXPECTED_SHA" ]]
+    for name in build.json owners.json inspection.json graph.json postimages.json verified.json lunch.sha256; do
+        [[ ! -e $AUDIT/$name && ! -L $AUDIT/$name ]]
+    done
+else
+    [[ ${STOCK:?} == /* && -f $STOCK && ! -L $STOCK ]]
+    [[ $(sha256sum < "$STOCK") == '74c0fded4c145a93502c8c4562d0e25ae537d8184e32a60ec02ff0e451505cf7  -' ]]
+fi
 python3 -B "$device/tools/fox_source.py" --top "$top" --sync "$SYNC" --report "$AUDIT/source.json"
 series=$device/patches/fox-14.1/series.json
 patches() {
     python3 -B "$device/tools/fox_patches.py" "$1" --top "$top" --series "$series"
 }
+if [[ $1 == ci-build ]]; then
+    ci() { python3 -B "$device/tools/ci/build.py" "$@" --top "$top" --audit "$AUDIT"; }
+    session() (
+        mkdir -m 700 /tmp/X6873
+        trap 'rm -f /tmp/X6873/fox_env.sh; rmdir /tmp/X6873' EXIT
+        env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG=C.UTF-8 TZ=UTC FOX_BUILD_DEVICE=X6873 \
+            JOBS="$JOBS" X6873_AUDIT="$AUDIT" ALLOW_MISSING_DEPENDENCIES=false \
+            bash --noprofile --norc "$device/tools/fox-lunch.sh" /tmp/X6873/fox_env.sh "$1" > "$2/lunch.sha256" 2> "$2/lunch.log"
+        sha256sum --check --status "$2/lunch.sha256"
+    )
+    ci source --sha "$EXPECTED_SHA"
+    mkdir "$AUDIT/ci-preflight"
+    session preflight "$AUDIT/ci-preflight"
+    ci preflight
+    patches check > "$AUDIT/postimages.json"
+    patches apply
+    patches verify > "$AUDIT/applied.json"
+    cmp "$AUDIT/postimages.json" "$AUDIT/applied.json"
+    jobs=$(python3 -B "$device/tools/ci/runner.py" "${top%/*}" --phase post-sync --sample before-soong)
+    if ((jobs < JOBS)); then JOBS=$jobs; fi
+    session ci-build "$AUDIT"
+    patches verify > "$AUDIT/verified.json"
+    cmp "$AUDIT/postimages.json" "$AUDIT/verified.json"
+    ci record
+    exit 0
+fi
 if [[ $1 == build ]]; then
     [[ ! -e $AUDIT/build.json && ! -e $top/out ]]
     python3 -B - "$device/tools" "$AUDIT/source.json" "${PREFLIGHT:?}/preflight.sha256" <<'PY'
