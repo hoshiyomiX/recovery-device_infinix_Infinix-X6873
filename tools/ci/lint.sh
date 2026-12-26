@@ -12,7 +12,7 @@ pins=$PWD/tools/ci/tools.sha256
 )
 export PATH="$bin:$PATH"
 actionlint .github/workflows/*.yml
-for script in tools/ci/*.sh; do
+for script in tools/ci/*.sh tools/build-fox.sh tools/fox-lunch.sh; do
     bash -n "$script"
     shellcheck -x "$script"
 done

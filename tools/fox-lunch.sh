@@ -34,11 +34,17 @@ if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
         umask 022
     fi
     set +u
+    phase() { if [[ $mode == ci-build ]]; then echo "$1" > "$X6873_AUDIT/phase"; fi; }
+    mode=$2
+    phase soong
     build/soong/soong_ui.bash --make-mode nothing "${opts[@]}" >&2 || exit $?
+    phase host-tools
     m host_init_verifier checkvintf assemble_vintf "${opts[@]}" >&2 || exit $?
     if [[ $2 == ci-build ]]; then
+        phase graph
         "${helper[@]}" graph --top "$root" --audit "$X6873_AUDIT" >&2 || exit $?
     fi
+    phase mka
     mka -j"${JOBS:?}" adbd vendorbootimage "${opts[@]}" >&2 || exit $?
     set -u
     [[ -s $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]

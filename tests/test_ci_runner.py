@@ -51,17 +51,21 @@ class PilotTests(unittest.TestCase):
     def test_pilot_dispatch_matrix(self):
         env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',
                    GITHUB_REF='refs/heads/x6873/fox14-sp02', GITHUB_ACTOR_ID='1', OWNER_ID='1',
-                   GITHUB_ACTOR='owner', PILOT_TRIGGER='owner', GITHUB_RUN_ATTEMPT='1',
-                   MODE='source')
+                    GITHUB_ACTOR='owner', TRIGGERING_ACTOR='owner', GITHUB_RUN_ATTEMPT='1',
+                    GITHUB_SHA='a'*40,GITHUB_RUN_ID='42')
         def allowed(**changes):
             return subprocess.run(['bash','tools/ci/run.sh','authorize'],env={'PATH':os.environ['PATH'], **env, **changes}).returncode == 0
         self.assertTrue(allowed())
         self.assertFalse(allowed(GITHUB_EVENT_NAME='push'))
+        self.assertFalse(allowed(GITHUB_RUN_ATTEMPT='2'))
+        self.assertFalse(allowed(GITHUB_EVENT_NAME='pull_request'))
+        for ref in ('refs/heads/alpha','refs/heads/twrp-12.1','refs/tags/test'):
+            self.assertFalse(allowed(GITHUB_REF=ref))
         for key in env:
             self.assertFalse(allowed(**{key:'other'}), key)
 
     def test_missing_source_evidence(self):
-        run = dict(sha='a'*40, attempt='1', run_id='42', sync='success', verify='success')
+        run = dict(sha='a'*40, attempt='1', run_id='42',prepare='success',sync='success',compile='success',inspect='success')
         self.assertEqual(public_report({}, run)['result'], 'MISSING-EVIDENCE')
         run.update(sync='failure', verify='skipped')
         report = public_report({'log':'private'}, run)

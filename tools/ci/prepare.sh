@@ -13,6 +13,7 @@ if [[ $phase == build ]]; then
                lz4 cpio libxml2-utils xsltproc zlib1g-dev lib32z1-dev libncurses-dev libssl-dev liblz4-dev libelf-dev kmod)
 fi
 python3 -B tools/ci/runner.py "$work" --phase "$phase" --sample before-setup
+trap 'echo MISSING-DEPENDENCY > "$work/audit/reason"' EXIT
 packages=()
 for pkg in "${required[@]}"; do
     if ! status=$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) || [[ $status != 'install ok installed' ]]; then
@@ -30,6 +31,7 @@ if [[ $phase == build ]]; then
     done
     python3 -B -c 'import ctypes; ctypes.CDLL("liblz4.so.1")' || { echo MISSING-DEPENDENCY liblz4 >&2; exit 1; }
 fi
+trap - EXIT
 curl -fsSL --max-time 60 --retry 1 'https://gerrit.googlesource.com/git-repo/+/16f1a021f00cb62b8cc8b46e60b4a62060a37dac/repo?format=TEXT' | base64 -d > "$work/bin/repo"
 grep '  repo$' tools/ci/tools.sha256 | (cd "$work/bin" && sha256sum -c -)
 chmod 700 "$work/bin/repo"

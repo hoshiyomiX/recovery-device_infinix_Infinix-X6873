@@ -13,6 +13,7 @@ if [[ $1 == ci-build ]]; then
     for name in build.json owners.json inspection.json graph.json postimages.json verified.json lunch.sha256; do
         [[ ! -e $AUDIT/$name && ! -L $AUDIT/$name ]]
     done
+    echo source > "$AUDIT/phase"
 else
     [[ ${STOCK:?} == /* && -f $STOCK && ! -L $STOCK ]]
     [[ $(sha256sum < "$STOCK") == '74c0fded4c145a93502c8c4562d0e25ae537d8184e32a60ec02ff0e451505cf7  -' ]]
@@ -33,16 +34,20 @@ if [[ $1 == ci-build ]]; then
         sha256sum --check --status "$2/lunch.sha256"
     )
     ci source --sha "$EXPECTED_SHA"
+    echo preflight > "$AUDIT/phase"
     mkdir "$AUDIT/ci-preflight"
     session preflight "$AUDIT/ci-preflight"
     ci preflight
+    echo patch > "$AUDIT/phase"
     patches check > "$AUDIT/postimages.json"
     patches apply
     patches verify > "$AUDIT/applied.json"
     cmp "$AUDIT/postimages.json" "$AUDIT/applied.json"
     jobs=$(python3 -B "$device/tools/ci/runner.py" "${top%/*}" --phase post-sync --sample before-soong)
     if ((jobs < JOBS)); then JOBS=$jobs; fi
+    echo lunch > "$AUDIT/phase"
     session ci-build "$AUDIT"
+    echo postcheck > "$AUDIT/phase"
     patches verify > "$AUDIT/verified.json"
     cmp "$AUDIT/postimages.json" "$AUDIT/verified.json"
     ci record

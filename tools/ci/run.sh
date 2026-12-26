@@ -2,8 +2,8 @@
 set -euo pipefail
 [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == hoshiyomiX/recovery-device_infinix_Infinix-X6873 ]]
 [[ $GITHUB_REF == refs/heads/x6873/fox14-sp02 && $GITHUB_RUN_ATTEMPT == 1 ]]
-[[ $GITHUB_ACTOR_ID == "$OWNER_ID" && $PILOT_TRIGGER == "$GITHUB_ACTOR" ]]
-[[ $MODE == source ]]
+[[ $OWNER_ID =~ ^[1-9][0-9]*$ && $GITHUB_ACTOR_ID == "$OWNER_ID" && -n $GITHUB_ACTOR && $TRIGGERING_ACTOR == "$GITHUB_ACTOR" ]]
+[[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ && $GITHUB_RUN_ID =~ ^[1-9][0-9]{0,19}$ ]]
 if [[ $1 == authorize ]]; then exit 0; fi
 [[ $GITHUB_RUN_ID =~ ^[0-9]+$ && $RUNNER_KIND == github-hosted && $RUNNER_ARCH == X64 && $RUNNER_OS == Linux ]]
 grep -qx VERSION_CODENAME=noble /etc/os-release
@@ -12,14 +12,44 @@ work=$RUNNER_TEMP/fox14-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
 [[ $(realpath -m "$work") == "$work" && $work != *' '* ]]
 top=$work/fox_14.1
 clean=(env -i HOME="$work/home" USER="$USER" LOGNAME="$USER" PATH="$work/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 TZ=UTC REPO_REV=v2.75 USE_SSH=0 GIT_TERMINAL_PROMPT=0)
+audit=$work/audit
+device=$top/device/infinix/Infinix-X6873
+if [[ $1 == prepare ]]; then
+    [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+    git merge-base --is-ancestor 38ca85b354bf68c6022922f21bfb1b3cea657b32 "$GITHUB_SHA"
+    mkdir "$work" "$work"/{bin,home,audit}
+fi
+[[ -d $audit && ! -L $audit && $1 =~ ^(prepare|sync|compile|inspect)$ ]]
+start=$(cut -d. -f1 /proc/uptime)
+finish() {
+    local rc=$? now
+    now=$(cut -d. -f1 /proc/uptime)
+    printf '{"seconds":%d,"code":%d}\n' "$((now-start))" "$rc" > "$audit/$1-time.json"
+    exit "$rc"
+}
+trap 'finish "$1"' EXIT
+exec >"$audit/$1.log" 2>&1
 case $1 in
     prepare)
-        mkdir "$work" "$work"/{bin,home,audit}
-        bash tools/ci/prepare.sh "$work" ;;
+        python3 -B tools/stage_recovery.py --check --ci-index || {
+            rc=$?; echo BLOCKED-STOCK-INPUT > "$audit/reason"; exit "$rc"
+        }
+        bash tools/ci/prepare.sh "$work" build ;;
     sync)
-        "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA" ;;
-    verify-source)
-        cd "$top/device/infinix/Infinix-X6873"
-        "${clean[@]}" python3 -B tools/fox_source.py --top "$top" --sync "$work/sync" --report "$work/audit/source.json" ;;
+        "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" ;;
+    compile)
+        cd "$top"
+        rc=0
+        "${clean[@]}" SYNC="$work/sync" AUDIT="$audit" EXPECTED_SHA="$GITHUB_SHA" JOBS="$(<"$audit/jobs")" \
+            bash "$device/tools/build-fox.sh" ci-build || rc=$?
+        python3 -B "$device/tools/ci/runner.py" "$work" --phase post-sync --sample after-build || {
+            if ((rc == 0)); then rc=1; fi
+        }
+        exit "$rc" ;;
+    inspect)
+        cd "$device"
+        "${clean[@]}" python3 -B tools/check_image.py --intermediate --audit "$audit" \
+            --built "$top/out/target/product/Infinix-X6873/vendor_boot.img" ;;
     *) exit 2 ;;
 esac

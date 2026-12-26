@@ -1,4 +1,4 @@
-name: X6873 Fox source pilot
+name: OrangeFox X6873
 'on':
   workflow_dispatch:
 permissions:
@@ -9,49 +9,70 @@ jobs:
     timeout-minutes: 3
     steps:
       - if: >-
+          github.event_name != 'workflow_dispatch' ||
           github.repository != 'hoshiyomiX/recovery-device_infinix_Infinix-X6873' ||
           github.ref != 'refs/heads/x6873/fox14-sp02' ||
           github.actor_id != github.repository_owner_id ||
           github.triggering_actor != github.actor || github.run_attempt != '1'
         run: exit 1
-      - run: echo 'Source pilot authorized'
+      - run: echo 'Build authorized'
   host:
     needs: authorize
     uses: ./.github/workflows/host.yml
   fox:
     needs: [authorize, host]
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 240
     concurrency:
       group: x6873-fox14-manual
       cancel-in-progress: false
     env:
       OWNER_ID: ${{ github.repository_owner_id }}
-      PILOT_TRIGGER: ${{ github.triggering_actor }}
-      MODE: source
+      TRIGGERING_ACTOR: ${{ github.triggering_actor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - run: bash tools/ci/run.sh authorize
+      - id: auth
+        timeout-minutes: 1
+        run: bash tools/ci/run.sh authorize
       - id: prepare
         env:
           RUNNER_KIND: ${{ runner.environment }}
+        timeout-minutes: 15
         run: bash tools/ci/run.sh prepare
       - id: sync
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
         timeout-minutes: 60
-        env:
-          RUNNER_KIND: ${{ runner.environment }}
         run: bash tools/ci/run.sh sync
-      - id: verify
+      - id: compile
         env:
           RUNNER_KIND: ${{ runner.environment }}
-        run: bash tools/ci/run.sh verify-source
-      - if: ${{ !cancelled() }}
+        timeout-minutes: 135
+        run: bash tools/ci/run.sh compile
+      - id: inspect
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        timeout-minutes: 10
+        run: bash tools/ci/run.sh inspect
+      - id: report
+        timeout-minutes: 2
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
         env:
           PREPARE: ${{ steps.prepare.outcome }}
           SYNC_RESULT: ${{ steps.sync.outcome }}
-          VERIFY: ${{ steps.verify.outcome }}
+          COMPILE: ${{ steps.compile.outcome }}
+          INSPECT: ${{ steps.inspect.outcome }}
         run: python3 -B tools/ci/report.py
+      - id: upload
+        timeout-minutes: 3
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' && steps.report.outputs.report_ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fox14-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fox14-${{ github.run_id }}-${{ github.run_attempt }}/public/report.json
+          retention-days: 7
+          if-no-files-found: error

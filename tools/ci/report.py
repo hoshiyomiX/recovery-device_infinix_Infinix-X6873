@@ -1,29 +1,135 @@
-"""Summarize this attempt without copying raw logs or environment values."""
+"""Publish only bounded, typed evidence for the current dispatch."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+
+STAGES = ('prepare','sync','compile','inspect')
+PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
+SAMPLES = ('before-setup','before-sync','after-sync','before-soong','after-build')
+COUNTS = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0)
+IMAGES = ('intermediate','fragment','ramdisk','recovery')
+HASHES = IMAGES + ('source_lock','series','platform_index','install_plan')
+
+
+def number(value, maximum=2**63-1):
+    return value if type(value) is int and 0 <= value <= maximum else None
+
+
+def matches(value, pattern):
+    return isinstance(value,str) and re.fullmatch(pattern,value) is not None
 
 
 def public_report(audit, run):
-    result = {k:run[k] for k in ('sha', 'attempt', 'run_id')}
-    for stage in ('prepare', 'sync', 'verify'):
-        if run.get(stage, 'success') != 'success':
-            return dict(result, result='FAILED', first_failure=stage)
-    expected = dict(projects=660, critical=32, external=2, sync_diffs=4, file_pins=1, errors=0)
-    if (audit.get('baseline', {}).get('device_sha') != run['sha']
-            or any(audit.get(k) != v for k,v in expected.items())):
-        return dict(result, result='MISSING-EVIDENCE')
-    return dict(result, result='PASS-SOURCE', marker='valid', compile='NOT-RUN', **expected)
+    sha = run.get('sha')
+    report = dict(schema=1, result='MISSING-EVIDENCE', reason='MISSING-EVIDENCE', first_failure=None,
+                  phase=None, exit_code=None, product='twrp_X6873', lunch='twrp_X6873-ap2a-eng',
+                  image_version=None, jobs=None, resource_samples={}, stage_seconds={}, source_counts=None,
+                  image_status='NOT-RUN', compile='NOT-RUN', stock_input='index', effective_image='NOT-RUN',
+                  hardware='NOT-RUN', **{key+'_sha256':None for key in HASHES})
+    if not (matches(sha,'[0-9a-f]{40}') and matches(run.get('run_id'),'[1-9][0-9]{0,19}') and run.get('attempt')=='1'):
+        return report
+    report.update(device_sha=sha,run_id=run['run_id'],attempt='1')
+    for name in SAMPLES:
+        sample = audit.get(name,{})
+        keys = ('ram_bytes','free_bytes','free_inodes','cpu','swap_bytes')
+        if not sample:
+            continue
+        clean = {k:number(sample.get(k)) for k in keys}
+        gap = sample.get('gap',{})
+        clean['gap'] = {k:number(gap[k]) for k in keys if isinstance(gap,dict) and k in gap}
+        report['resource_samples'][name] = clean
+        if matches(sample.get('image_version'),r'[0-9.]{1,32}'):
+            report['image_version'] = sample['image_version']
+        if name in ('after-sync','before-soong') and number(sample.get('jobs'),4):
+            report['jobs'] = min(report['jobs'] or 4,sample['jobs'])
+    for stage in STAGES:
+        timing = audit.get(stage+'-time',{})
+        report['stage_seconds'][stage] = number(timing.get('seconds'),86400)
+        outcome = run.get(stage)
+        if outcome!='success' or timing.get('code',0)!=0:
+            code = number(timing.get('code'),255)
+            phase = audit.get('phase') if stage=='compile' else stage
+            report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
+            if outcome=='failure':
+                reason = {'source':'SOURCE-DRIFT','preflight':'PREFLIGHT','patch':'PATCH',
+                          'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())
+                if stage=='prepare' and audit.get('reason') in ('BLOCKED-STOCK-INPUT','MISSING-DEPENDENCY'):
+                    reason = audit['reason']
+                if any(s['gap'] for n,s in report['resource_samples'].items() if n!='after-build'):
+                    reason = 'BLOCKED-CAPACITY'
+                if code==137:
+                    reason = 'KILLED'
+                report.update(reason=reason,result='FAILED')
+            return report
+    source, build, inspection = (audit.get(k,{}) for k in ('source','build','inspection'))
+    if not (isinstance(source.get('baseline'),dict) and source['baseline'].get('device_sha')==sha
+            and all(number(source.get(k))==v for k,v in COUNTS.items())):
+        return report
+    report['source_counts'] = COUNTS.copy()
+    if not (build.get('device_commit')==inspection.get('device_sha')==sha
+            and build.get('status')=='COMPILED-UNREVIEWED' and inspection.get('result')=='PASS-CI-BUILD'
+            and build.get('stock_input')==inspection.get('stock_input')=='index'
+            and inspection.get('hardware')==inspection.get('effective_image')=='NOT-RUN'):
+        return report
+    for name in HASHES:
+        key = name+'_sha256'
+        value = build.get(key)
+        if not matches(value,'[0-9a-f]{64}') or (name in IMAGES and inspection.get(key)!=value):
+            return report
+        report[key] = value
+    report.update(result='PASS-CI-BUILD',reason=None,compile='COMPILED-UNREVIEWED',
+                  image_status='INTERMEDIATE-NOT-FLASHABLE',exit_code=0)
+    return report
 
 
-if __name__ == '__main__':
-    env = os.environ
-    run = dict(sha=env['GITHUB_SHA'], attempt=env['GITHUB_RUN_ATTEMPT'], run_id=env['GITHUB_RUN_ID'],
-               prepare=env['PREPARE'], sync=env['SYNC_RESULT'], verify=env['VERIFY'])
-    work = Path(env['RUNNER_TEMP']) / f"fox14-{run['run_id']}-{run['attempt']}"
-    path = work/'audit/source.json'
-    report = public_report(json.loads(path.read_bytes()) if path.is_file() else {}, run)
-    with open(env['GITHUB_STEP_SUMMARY'], 'a') as output:
-        print('```json', json.dumps(report, indent=2), '```', sep='\n', file=output)
-    if report['result'] != 'PASS-SOURCE':
-        raise SystemExit(1)
+def load_audit(root):
+    audit = {}
+    source_hash = None
+    for name in SAMPLES + tuple(s+'-time' for s in STAGES) + ('source','build','inspection','phase','reason'):
+        path = root/(name if name in ('phase','reason') else name+'.json')
+        try:
+            if path.resolve()!=path.absolute() or not path.is_file() or path.stat().st_size>2**20:
+                continue
+            raw = path.read_bytes()
+            if name in ('phase','reason'):
+                audit[name] = raw.decode().strip()
+                continue
+            data = json.loads(raw)
+            if isinstance(data,dict):
+                audit[name] = data
+            if name=='source':
+                source_hash = hashlib.sha256(raw).hexdigest()
+        except (OSError,ValueError,RecursionError):
+            continue
+    if 'source' in audit and audit.get('build',{}).get('source_lock_sha256')!=source_hash:
+        audit.pop('build',None)
+    return audit
+
+
+def main(env):
+    run = dict(sha=env['GITHUB_SHA'],attempt=env['GITHUB_RUN_ATTEMPT'],run_id=env['GITHUB_RUN_ID'],
+               prepare=env['PREPARE'],sync=env['SYNC_RESULT'],compile=env['COMPILE'],inspect=env['INSPECT'])
+    if not matches(run['run_id'],'[1-9][0-9]{0,19}') or run['attempt']!='1':
+        return 1
+    work = Path(env['RUNNER_TEMP'])/f"fox14-{run['run_id']}-{run['attempt']}"
+    if work.resolve()!=work.absolute() or not work.is_dir():
+        return 1
+    report = public_report(load_audit(work/'audit'),run)
+    data = json.dumps(report,indent=2,allow_nan=False)+'\n'
+    public = work/'public'
+    public.mkdir(mode=0o700)
+    with (public/'report.json').open('x') as stream:
+        stream.write(data)
+    if not 0 < (public/'report.json').stat().st_size <= 2**20:
+        return 1
+    with open(env['GITHUB_STEP_SUMMARY'],'a') as stream:
+        print('```json\n'+data+'```',file=stream)
+    with open(env['GITHUB_OUTPUT'],'a') as stream:
+        print('report_ready=true',file=stream)
+    return int(report['result']!='PASS-CI-BUILD')
+
+
+if __name__=='__main__':
+    raise SystemExit(main(os.environ))
