@@ -38,3 +38,20 @@ reviewed SP02 stock candidate. The driver runs source verification itself,
 reserves `/tmp/X6873` exclusively, and checks the checkout again after lunch.
 `PASS-PREFLIGHT` covers product resolution only. `config/sp02/identity.json`
 describes the target firmware, not properties to inject into the build.
+
+## SP02 inventory and stock checks
+
+From the device checkout, with Python 3.11+, liblz4 and a private audit directory:
+
+```sh
+python3 -B tools/payload.py verify --root payload/sp02
+python3 -B tools/stock_image.py --stock "$STOCK" --report "$AUDIT/stock.json"
+STOCK="$STOCK" python3 -B tools/check_fox.py host
+```
+
+The report path must be new. Keep both stock image and report outside Git.
+Without `STOCK`, host checks skip the private image cases. The archive preserves
+the original alpha inventory; `config/sp02/install.json` records existing PLATFORM
+owners, references and quarantined files. It does not authorize installing the
+other assets or overwriting PLATFORM. The embedded unsigned AVB descriptor checks
+local integrity only. Independent firmware provenance and device acceptance remain open.

@@ -1,0 +1,8 @@
+{
+  "provenance": "candidate",
+  "sha256": "74c0fded4c145a93502c8c4562d0e25ae537d8184e32a60ec02ff0e451505cf7",
+  "dtb": "72e1124afc917fce7bd3ab13b62c4c530f99b6e4aedde7149a2a9f903fbdee93",
+  "platform": "f5c6da6ede7fc9da651a6fa2aab105ef491f867953c4c318952b64da9691dd50",
+  "recovery": "2a683ac3d4de52c54bbd02c5b69d111a79e86bc64f74ea1c213d799ada708e03",
+  "fingerprint": "transsion/tssi/tssi:14/UP1A.231005.007/301600034:user/release-keys"
+}
