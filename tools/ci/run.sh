@@ -19,7 +19,7 @@ if [[ $1 == prepare ]]; then
     git merge-base --is-ancestor 38ca85b354bf68c6022922f21bfb1b3cea657b32 "$GITHUB_SHA"
     mkdir "$work" "$work"/{bin,home,audit}
 fi
-[[ -d $audit && ! -L $audit && $1 =~ ^(prepare|sync|compile|inspect)$ ]]
+[[ -d $audit && ! -L $audit && $1 =~ ^(prepare|capacity|sync|compile|inspect)$ ]]
 start=$(cut -d. -f1 /proc/uptime)
 finish() {
     local rc=$? now
@@ -35,6 +35,8 @@ case $1 in
             rc=$?; echo BLOCKED-STOCK-INPUT > "$audit/reason"; exit "$rc"
         }
         bash tools/ci/prepare.sh "$work" build ;;
+    capacity)
+        python3 -B tools/ci/runner.py "$work" --phase build --sample before-sync ;;
     sync)
         "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA"
         python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" ;;

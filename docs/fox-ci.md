@@ -13,7 +13,17 @@ The pre-sync check now reserves 109 GiB (81 for sync plus 28 for build).
 Only on the disposable hosted build VM, if disk alone falls short, setup
 checks .NET, GHC and Android SDK directories in order, skipping symlinks and
 mounts. It removes unused installations until sufficient space is measured.
-An insufficient VM stops before sync. The post-sync check remains mandatory.
+
+[Second dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/51946602281)
+on the same runner image stopped before sync. Setup increased free space from
+90,816,835,584 to 109,186,637,824 bytes, still 7,851,220,992 bytes short.
+
+If disk alone is still short, `prepare` now selects up to four directories:
+`/usr/local/.ghcup`, `/usr/share/swift`, `/opt/hostedtoolcache/CodeQL` and
+`/usr/share/miniconda`. Each must exist on the workspace filesystem, with no
+symlinks in its path and no mounts at or below the directory. One SHA-pinned
+`endersonmenezes/free-disk-space` v4.1.1 batch removes only the selected
+folders. The additional space recovered has not yet been measured.
 
 ## Run from GitHub
 
@@ -36,7 +46,16 @@ No image, raw logs or signing material are included.
 ## Read the result
 
 Check all three jobs and the upload, then compare the summary and report with
-the run ID, attempt and SHA. Missing or skipped steps cannot establish success.
+the run ID, attempt and SHA. Only `cleaner` may be skipped, and only when
+`prepare` selected no folders. `CLEANUP` means the required action failed.
+An unexpected cleaner outcome is `MISSING-EVIDENCE`.
+
+In `resource_samples`, compare `before-cleaner` (after internal cleanup)
+→ `before-sync` (fresh measurement even after a valid skip) → `after-sync`.
+An initial gap is observational. Even if the action succeeds, `capacity` must
+measure at least 109 GiB free, 1,000,000 free inodes and 12 GiB effective RAM
+before sync. After sync and before Soong the limits are 28 GiB, 300,000 inodes
+and 12 GiB RAM.
 `BLOCKED-CAPACITY` reports shortfalls in bytes or inodes. `BUILD-GRAPH` means
 required flags or the staging command could not be proved before compilation.
 Check `first_failure`, `phase`, `reason` and `exit_code` before another dispatch.

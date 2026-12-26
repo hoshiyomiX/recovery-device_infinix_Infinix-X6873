@@ -26,7 +26,7 @@ if ((${#packages[@]})); then
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
 fi
 if [[ $phase == build ]]; then
-    for tool in python3 git git-lfs make readelf lz4 cpio; do
+    for tool in python3 git git-lfs make readelf lz4 cpio bc; do
         command -v "$tool" >/dev/null || { echo "MISSING-DEPENDENCY $tool" >&2; exit 1; }
     done
     python3 -B -c 'import ctypes; ctypes.CDLL("liblz4.so.1")' || { echo MISSING-DEPENDENCY liblz4 >&2; exit 1; }
@@ -35,4 +35,8 @@ trap - EXIT
 curl -fsSL --max-time 60 --retry 1 'https://gerrit.googlesource.com/git-repo/+/16f1a021f00cb62b8cc8b46e60b4a62060a37dac/repo?format=TEXT' | base64 -d > "$work/bin/repo"
 grep '  repo$' tools/ci/tools.sha256 | (cd "$work/bin" && sha256sum -c -)
 chmod 700 "$work/bin/repo"
-python3 -B tools/ci/runner.py "$work" --phase "$phase" --sample before-sync
+if [[ $phase == build ]]; then
+    python3 -B tools/ci/runner.py "$work" --phase build --sample before-cleaner
+else
+    python3 -B tools/ci/runner.py "$work" --phase "$phase" --sample before-sync
+fi

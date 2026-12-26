@@ -2,6 +2,7 @@
 import json
 import os
 import argparse
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -100,15 +101,50 @@ def record(root, phase, name, sample):
     print(result['jobs'])
 
 
-if __name__ == '__main__':
+def plan_cleaner(root: Path, output: Path) -> None:
+    subprocess.run(['bash','tools/ci/run.sh','authorize'],check=True)
+    sample = reserve_build_space(root)
+    folders = cleaner_folders(root, sample)
+    with (root/'audit/before-cleaner.json').open('x') as out:
+        json.dump(dict(sample, **budget(sample,'build'), cleaner_required=bool(folders)), out)
+    if folders and (not shutil.which('bc') or not os.getenv('AGENT_TOOLSDIRECTORY')):
+        (root/'audit/reason').write_text('MISSING-DEPENDENCY\n')
+        raise SystemExit('MISSING-DEPENDENCY')
+    with output.open('a') as out:
+        print('folders='+' '.join(map(str,folders)), file=out)
+
+
+def cleaner_ok(required: object, outcome: str) -> bool:
+    return type(required) is bool and outcome == ('success' if required else 'skipped')
+
+
+def check_capacity(root: Path, outcome: str) -> None:
+    validate_runner(root)
+    path = root/'audit/before-cleaner.json'
+    try:
+        if path.resolve()!=path or not path.is_file() or path.stat().st_size>2**20:
+            raise SystemExit('MISSING-EVIDENCE')
+        observation = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError, RuntimeError):
+        raise SystemExit('MISSING-EVIDENCE') from None
+    if not isinstance(observation,dict) or not cleaner_ok(observation.get('cleaner_required'), outcome):
+        raise SystemExit('MISSING-EVIDENCE')
+    record(root,'build','before-sync',measure(root))
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('root', type=Path)
     parser.add_argument('--phase', choices=['source','setup','build','post-sync'], default='source')
-    parser.add_argument('--sample', choices=['before-setup','before-sync','after-sync','before-soong','after-build'])
-    args = parser.parse_args()
-    if args.phase=='build' and args.sample=='before-sync':
-        subprocess.run(['bash','tools/ci/run.sh','authorize'],check=True)
-        sample = reserve_build_space(args.root)
+    parser.add_argument('--sample', choices=['before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build'])
+    args = parser.parse_args(argv)
+    if args.phase=='build' and args.sample=='before-cleaner':
+        plan_cleaner(args.root, Path(os.environ['GITHUB_OUTPUT']))
+    elif args.phase=='build' and args.sample=='before-sync':
+        check_capacity(args.root, os.getenv('CLEANER',''))
     else:
-        sample = measure(args.root)
-    record(args.root,args.phase,args.sample,sample)
+        record(args.root,args.phase,args.sample,measure(args.root))
+
+
+if __name__ == '__main__':
+    main()

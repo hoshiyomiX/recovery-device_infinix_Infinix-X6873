@@ -5,9 +5,15 @@ import os
 from pathlib import Path
 import re
 
-STAGES = ('prepare','sync','compile','inspect')
+if __package__:
+    from .runner import budget, cleaner_ok
+else:
+    from runner import budget, cleaner_ok
+
+STAGES = ('prepare','cleaner','capacity','sync','compile','inspect')
 PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
-SAMPLES = ('before-setup','before-sync','after-sync','before-soong','after-build')
+SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
+GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
 COUNTS = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0)
 IMAGES = ('intermediate','fragment','ramdisk','recovery')
 HASHES = IMAGES + ('source_lock','series','platform_index','install_plan')
@@ -19,6 +25,18 @@ def number(value, maximum=2**63-1):
 
 def matches(value, pattern):
     return isinstance(value,str) and re.fullmatch(pattern,value) is not None
+
+
+def final_capacity(sample):
+    if not isinstance(sample,dict) or not number(sample.get('cpu')):
+        return False
+    if any(number(sample.get(k)) is None for k in ('free_bytes','free_inodes','ram_bytes')):
+        return False
+    if 'swap_bytes' in sample and number(sample['swap_bytes']) is None:
+        return False
+    expected = budget(sample,'build')
+    return expected['ok'] and all(type(sample[k]) is type(v) and sample[k]==v
+                                  for k,v in expected.items() if k in sample)
 
 
 def public_report(audit, run):
@@ -34,7 +52,7 @@ def public_report(audit, run):
     for name in SAMPLES:
         sample = audit.get(name,{})
         keys = ('ram_bytes','free_bytes','free_inodes','cpu','swap_bytes')
-        if not sample:
+        if not isinstance(sample,dict) or not sample:
             continue
         clean = {k:number(sample.get(k)) for k in keys}
         gap = sample.get('gap',{})
@@ -45,10 +63,21 @@ def public_report(audit, run):
         if name in ('after-sync','before-soong') and number(sample.get('jobs'),4):
             report['jobs'] = min(report['jobs'] or 4,sample['jobs'])
     for stage in STAGES:
+        outcome = run.get(stage)
+        if stage=='cleaner':
+            report['stage_seconds'][stage] = None
+            observation = audit.get('before-cleaner')
+            required = observation.get('cleaner_required') if isinstance(observation,dict) else None
+            if cleaner_ok(required,outcome):
+                continue
+            report.update(first_failure=stage,phase=stage)
+            if required is True and outcome=='failure':
+                report.update(result='FAILED',reason='CLEANUP')
+            return report
         timing = audit.get(stage+'-time',{})
         report['stage_seconds'][stage] = number(timing.get('seconds'),86400)
-        outcome = run.get(stage)
-        if outcome!='success' or timing.get('code',0)!=0:
+        if (outcome!='success' or number(timing.get('code',0),255)!=0
+                or (stage=='capacity' and not final_capacity(audit.get('before-sync')))):
             code = number(timing.get('code'),255)
             phase = audit.get('phase') if stage=='compile' else stage
             report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
@@ -57,7 +86,7 @@ def public_report(audit, run):
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())
                 if stage=='prepare' and audit.get('reason') in ('BLOCKED-STOCK-INPUT','MISSING-DEPENDENCY'):
                     reason = audit['reason']
-                if any(s['gap'] for n,s in report['resource_samples'].items() if n!='after-build'):
+                if report['resource_samples'].get(GATES.get(stage),{}).get('gap'):
                     reason = 'BLOCKED-CAPACITY'
                 if code==137:
                     reason = 'KILLED'
@@ -101,7 +130,7 @@ def load_audit(root):
                 audit[name] = data
             if name=='source':
                 source_hash = hashlib.sha256(raw).hexdigest()
-        except (OSError,ValueError,RecursionError):
+        except (OSError,ValueError,RecursionError,RuntimeError):
             continue
     if 'source' in audit and audit.get('build',{}).get('source_lock_sha256')!=source_hash:
         audit.pop('build',None)
@@ -110,7 +139,8 @@ def load_audit(root):
 
 def main(env):
     run = dict(sha=env['GITHUB_SHA'],attempt=env['GITHUB_RUN_ATTEMPT'],run_id=env['GITHUB_RUN_ID'],
-               prepare=env['PREPARE'],sync=env['SYNC_RESULT'],compile=env['COMPILE'],inspect=env['INSPECT'])
+               prepare=env['PREPARE'],cleaner=env.get('CLEANER'),capacity=env.get('CAPACITY'),
+               sync=env['SYNC_RESULT'],compile=env['COMPILE'],inspect=env['INSPECT'])
     if not matches(run['run_id'],'[1-9][0-9]{0,19}') or run['attempt']!='1':
         return 1
     work = Path(env['RUNNER_TEMP'])/f"fox14-{run['run_id']}-{run['attempt']}"
