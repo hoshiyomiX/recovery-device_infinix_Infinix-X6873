@@ -1,0 +1,19 @@
+{
+  "scope": "X6873 SP02 Android 301600013, slot _a; /sys/module holders and /proc/kallsyms exports. Not recovery load evidence.",
+  "external_crc": {
+    "mt6368_accdet": {"accdet_eint_callback_wrapper":"0x2044bbfb", "tran_get_auxadc":"0x4e8557ef", "tran_splitswitch_accdet_set":"0x08c28bcd"},
+    "mtk_ccu": {"mtk_ccu_rproc_ipc_send":"0x30f71cfb"}
+  },
+  "external": {
+    "mt6368_accdet": {"path":"/vendor_dlkm/lib/modules/mt6368-accdet.ko", "sha256":"0acb2b3d91ea1d40551b0903b259da30655da636814250eda206b87f8d6ec586"},
+    "mtk_ccu": {"path":"/vendor_dlkm/lib/modules/mtk_ccu.ko", "sha256":"f0175d90f23f07257384637e0d56e456b92a01c1743141f44cadb21484263069"}
+  },
+  "observations": [
+    {"consumer":"mtk_dvfsrc", "declared":"scpsys-dummy", "provider":"mtk_scpsys", "symbols":["register_scpsys_notifier"]},
+    {"consumer":"mtk_scpsys_mt6897", "declared":"scpsys-dummy", "provider":"mtk_scpsys", "symbols":["init_scp", "mtk_register_power_domains"]},
+    {"consumer":"rpmb_mtk", "declared":"ufs-mediatek-mod-ise", "provider":"ufs_mediatek_mod", "symbols":["ufs_mtk_rpmb_get_raw_dev"]},
+    {"consumer":"tran_audio_typec", "declared":"mt6369-accdet", "provider":"mt6368_accdet", "symbols":["accdet_eint_callback_wrapper", "tran_get_auxadc", "tran_splitswitch_accdet_set"]},
+    {"consumer":"imgsensor", "declared":"mtk_ccu_mssv", "provider":"mtk_ccu", "symbols":["mtk_ccu_rproc_ipc_send"]},
+    {"consumer":"adaptive_ts", "declared":"opsMediator", "provider":null, "symbols":["tran_register_tp_func"], "note":"Weak import observed; association with opsMediator unproven."}
+  ]
+}

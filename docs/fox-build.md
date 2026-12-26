@@ -55,3 +55,10 @@ the original alpha inventory; `config/sp02/install.json` records existing PLATFO
 owners, references and quarantined files. It does not authorize installing the
 other assets or overwriting PLATFORM. The embedded unsigned AVB descriptor checks
 local integrity only. Independent firmware provenance and device acceptance remain open.
+
+Run `python3 -B -m tools.module_audit` from the checkout to inspect the six
+SP02 dependency gaps and the FocalTech consumer. `matched` compares imported
+symbol versions with archived module exports. `external_crc` compares against
+recorded Android provider observations only; those providers are absent from
+the archive. Kernel exports, firmware requests and recovery loading need
+separate evidence. The weak import does not establish an opsMediator provider.
