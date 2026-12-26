@@ -41,6 +41,12 @@ def budget(sample, phase):
 
 
 UNUSED_TOOLS = tuple(map(Path,('/usr/share/dotnet','/opt/ghc','/usr/local/lib/android/sdk')))
+CLEANER_DIRS = tuple(map(Path, ('/usr/local/.ghcup', '/usr/share/swift',
+                                '/opt/hostedtoolcache/CodeQL', '/usr/share/miniconda')))
+
+
+def mount_points():
+    return [Path(line.split()[4]) for line in Path('/proc/self/mountinfo').read_text().splitlines()]
 
 
 def safe_tree(root, path, mounts):
@@ -51,12 +57,11 @@ def safe_tree(root, path, mounts):
 def release_tool(root, path):
     if path not in UNUSED_TOOLS:
         return
-    mounts = [Path(line.split()[4]) for line in Path('/proc/self/mountinfo').read_text().splitlines()]
-    if safe_tree(root,path,mounts):
+    if safe_tree(root,path,mount_points()):
         subprocess.run(['/usr/bin/sudo','-n','/usr/bin/rm','-rf','--one-file-system','--',str(path)],check=True)
 
 
-def reserve_build_space(root):
+def validate_runner(root):
     required = dict(RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
                     GITHUB_ACTIONS='true',GITHUB_RUN_ATTEMPT='1')
     run_id = os.getenv('GITHUB_RUN_ID','')
@@ -64,6 +69,18 @@ def reserve_build_space(root):
             or root!=Path(os.environ['RUNNER_TEMP'])/f'fox14-{run_id}-1' or root.resolve()!=root
             or root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o777 != 0o700):
         raise SystemExit('INVALID-RUNNER')
+
+
+def cleaner_folders(root: Path, sample: dict) -> tuple[Path, ...]:
+    validate_runner(root)
+    if budget(sample, 'build')['reason'] != ['free_bytes']:
+        return ()
+    mounts = mount_points()
+    return tuple(path for path in CLEANER_DIRS if safe_tree(root, path, mounts))
+
+
+def reserve_build_space(root):
+    validate_runner(root)
     sample = measure(root)
     for path in UNUSED_TOOLS:
         if budget(sample,'build')['reason']!=['free_bytes']:

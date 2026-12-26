@@ -4,7 +4,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from tools.ci import runner
 from tools.ci.runner import budget
 from tools.ci.report import public_report
@@ -18,29 +18,74 @@ class PilotTests(unittest.TestCase):
         self.assertFalse(budget(sample,'build')['ok'])
         self.assertTrue(budget(dict(sample,free_bytes=109<<30),'build')['ok'])
 
+    def hosted_root(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(tmp)/'fox14-42-1'
+        root.mkdir(mode=0o700)
+        (root/'audit').mkdir()
+        env = dict(RUNNER_TEMP=tmp,RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
+                   GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTIONS='true')
+        self.enterContext(patch.dict(os.environ,env,clear=True))
+        return root
+
+    def cleaner_fixture(self):
+        s = dict(cpu=4, ram_bytes=16759283712, free_inodes=18784496, free_bytes=109186637824)
+        expected = tuple(map(Path, ('/usr/local/.ghcup', '/usr/share/swift',
+                                    '/opt/hostedtoolcache/CodeQL', '/usr/share/miniconda')))
+        return self.hosted_root(), s, expected
+
+    def test_run_51946602281_cleaner_selection(self):
+        root, s, expected = self.cleaner_fixture()
+        with patch('subprocess.run') as run, patch.object(runner, 'safe_tree', return_value=True):
+            self.assertEqual(budget(s, 'build')['gap'], {'free_bytes': 7851220992})
+            self.assertEqual(runner.cleaner_folders(root, s), expected)
+            for delta in (dict(free_bytes=109<<30), dict(ram_bytes=(12<<30)-1), dict(free_inodes=999999)):
+                self.assertEqual(runner.cleaner_folders(root, {**s, **delta}), ())
+            run.assert_not_called()
+
+    def test_cleaner_boundaries(self):
+        root, s, expected = self.cleaner_fixture()
+        path = root/'audit'
+        link = root/'link'
+        link.symlink_to(path)
+        self.assertFalse(runner.safe_tree(root, root/'missing', []))
+        self.assertFalse(runner.safe_tree(root, link, []))
+        self.assertFalse(runner.safe_tree(root, path, [path]))
+        self.assertFalse(runner.safe_tree(root, path, [path/'bind']))
+        other = Mock(spec=Path)
+        other.stat.return_value.st_dev = path.stat().st_dev + 1
+        self.assertFalse(runner.safe_tree(other, path, []))
+        with patch('subprocess.run') as run:
+            with patch.object(runner, 'safe_tree', side_effect=[True, False, True, False]):
+                self.assertEqual(runner.cleaner_folders(root, s), expected[::2])
+            with patch.object(runner, 'safe_tree', return_value=False):
+                self.assertEqual(runner.cleaner_folders(root, s), ())
+            for delta in (dict(RUNNER_KIND='self-hosted'), dict(GITHUB_RUN_ATTEMPT='2')):
+                with patch.dict(os.environ, delta), self.assertRaisesRegex(SystemExit, '^INVALID-RUNNER$'):
+                    runner.cleaner_folders(root, s)
+            root.chmod(0o755)
+            with self.assertRaisesRegex(SystemExit, '^INVALID-RUNNER$'):
+                runner.cleaner_folders(root, s)
+            run.assert_not_called()
+
     def test_hosted_reclaim_stops_at_budget(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)/'fox14-42-1'
-            root.mkdir(mode=0o700)
-            (root/'audit').mkdir()
-            env = dict(RUNNER_TEMP=tmp,RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
-                       GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTIONS='true')
+        root = self.hosted_root()
+        with patch.object(runner,'release_tool') as release:
             sample = dict(cpu=4,ram_bytes=16760315904,free_inodes=17512180,free_bytes=90604179456)
             enough = dict(sample,free_bytes=109<<30)
-            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
-                    patch.object(runner,'measure',side_effect=[sample,enough]):
+            with patch.object(runner,'measure',side_effect=[sample,enough]):
                 self.assertEqual(runner.reserve_build_space(root),enough)
                 release.assert_called_once_with(root,Path('/usr/share/dotnet'))
-            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
-                    patch.object(runner,'measure',return_value=enough):
+            release.reset_mock()
+            with patch.object(runner,'measure',return_value=enough):
                 self.assertEqual(runner.reserve_build_space(root),enough)
                 release.assert_not_called()
-            with patch.dict(os.environ,env,clear=True), patch.object(runner,'release_tool') as release, \
-                    patch.object(runner,'measure',return_value=sample):
+            with patch.object(runner,'measure',return_value=sample):
                 with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
                     runner.record(root,'build','before-sync',runner.reserve_build_space(root))
                 self.assertEqual(release.call_count,3)
-            with patch.dict(os.environ,dict(env,RUNNER_KIND='self-hosted'),clear=True), patch.object(runner,'release_tool') as release:
+            release.reset_mock()
+            with patch.dict(os.environ,RUNNER_KIND='self-hosted'):
                 with self.assertRaises(SystemExit):
                     runner.reserve_build_space(root)
                 release.assert_not_called()
