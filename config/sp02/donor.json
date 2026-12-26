@@ -1,0 +1,164 @@
+{
+  "commit": "516bdc2811dcd485e1cb3f2aec21cfd7748a190c",
+  "tree": "e6ddae336b960aea40d13a1cfeb3c38866d77ef7",
+  "manifest_sha256": "dad00c431d097eb909ea12798506fc0b2e9be2a1204245d0f331de08c0e1522a",
+  "metadata_sha256": "ef8d473ea7679419619efadaf28b5ff27a146e17b319fa2fa6ce886a3a8db976",
+  "overlay_sha256": "21d715a7431abc675bfc47c0a5f8e81faf429235bc028798b395a0fd4f00dda1",
+  "base": "38ca85b354bf68c6022922f21bfb1b3cea657b32",
+  "delta": {
+    "new": 211,
+    "changed": 278,
+    "unchanged": 1
+  },
+  "excluded_generated": [
+    {
+      "kind": "elf",
+      "path": "recovery/root/vendor/lib64/libverbose_abort_shim.so",
+      "sha256": "d1725b383009f43a230db6149556db6cfe38fb653c51520174d6b9db4f98527f",
+      "size": 7496,
+      "source": "retained recovery shim; source provenance unresolved"
+    }
+  ],
+  "overlay_extras": [
+    {
+      "path": "recovery/root/first_stage_ramdisk/fstab.mt6897",
+      "sha256": "70778073d24b93e58b571c67945c5dbb77438bf68f97edaa411903e90ad0fd9a",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.cgroup.rc",
+      "sha256": "289ff92349d802ef47d519342c6112727c4fd5f70887820ce333c63a0c82801e",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.recovery.boot-control.rc",
+      "sha256": "7a180d9bd7e7fb0ff7feef9c945de87715a357010aef745f6826cbec62371718",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.recovery.mt6897.rc",
+      "sha256": "58980e1c69af090ec66152ca67b942cc15fa2164b0310544e9646bd68f5b47e3",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.recovery.tee-services.rc",
+      "sha256": "96850acbbafc5347a085ad11c8afa2f8dfd89600f15ccd81da9cc77257f604d8",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.recovery.usb.rc",
+      "sha256": "afedaeb4701d07c3096520f682f76c784f0d939c6c4a7a8a62f8464de9c7cd91",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/init.tee.rc",
+      "sha256": "86038c2186468b5f019d7c78ad0cac99e970935d8e8eaae74d9e1aca8d7be57a",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/cgroups.json",
+      "sha256": "fa66bdef82590c22f473d9c4188ff18870c4c8d6c25e2dc2c9fbe7f6c458fcab",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/fstab.postinstall",
+      "sha256": "251db378f7f88b268986700232cdde0541197e5ed68ff04dc04a441f6b477d37",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/recovery.fstab",
+      "sha256": "19b93e1d8e0b170295433f8496317772ef5885e26d6b57ed1a330554e3e16dd5",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/task_profiles.json",
+      "sha256": "109da10cceaaab66c1833371abdd66f34e991789ef99d425cd25474abd9413ae",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/twrp.flags",
+      "sha256": "ecd48f66d140608a02d733a396986b009c8b15e27012089914c666e78be29cce",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/ueventd.rc",
+      "sha256": "843ee161a350b268ddac0783b4d57a98f2ac2b9dfa7141784123af3e28d44e51",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.202404.xml",
+      "sha256": "b1ebdaba8e98956ebbf3a5228d15fd560624ad17baf5625f704db8d3585ff61a",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.5.xml",
+      "sha256": "30602468545098ef5baa57a709531077452ce172ccf6dbee40ec8ce47b214986",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.6.xml",
+      "sha256": "6855a3de15a854c9344b5b38a152b42b9b3b934df45a33edd1426c3091060b1c",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.7.xml",
+      "sha256": "a0d45203467c043e268af358c8e30151f2e0ab48ec38b9e0abe203b9aeab8884",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.8.xml",
+      "sha256": "e38705b6d1fb9fcaeb2abb87718be00d6a838ec3196fc762459461f8eab3da39",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/compatibility_matrix.device.xml",
+      "sha256": "b120ea96cd90c71cc9300a7b8832db38d41c950a0da864f5484077c317ad4c1b",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/system/etc/vintf/manifest.xml",
+      "sha256": "3514150688b2668b5def89b12daed88d2d7772bbd265bc8b849f91d83f2ed377",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/ueventd.rc",
+      "sha256": "5be7857c55884bd9b82d7a44d5b9d793f16defc0a57a4f38ed6f76116c0285cb",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/etc/ueventd.rc",
+      "sha256": "9695e67722e2b12fe8a8ccf195457e7156b9003e0cbb5c82e4ee496f3b20ac06",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/etc/vintf/compatibility_matrix.xml",
+      "sha256": "4f7a9adb5c005dedd20cb4373015e9ca7ac43ec4da8c8672d50f5e54bdafeafa",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/etc/vintf/manifest.xml",
+      "sha256": "79ad2641f379f42a21d4c5e3105035a0f1920f5e90a9993b051e2d8b81202e13",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/etc/vintf/manifest/android.hardware.health-service.example.xml",
+      "sha256": "96c96581be55c5ca6ecfa25aa20d1803cfc941febd97b28dccd644bc47e12715",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/etc/vintf/manifest/vibrator-mtk-default.xml",
+      "sha256": "5cf968208ca5084d9331f822f11a1f5cc8b1d05d535310c1a9a4a54d60e2b650",
+      "disposition": "reference"
+    },
+    {
+      "path": "recovery/root/vendor/lib64/libverbose_abort_shim.so",
+      "sha256": "d1725b383009f43a230db6149556db6cfe38fb653c51520174d6b9db4f98527f",
+      "disposition": "quarantine"
+    },
+    {
+      "path": "recovery/root/vendor/thh/ta/README.md",
+      "sha256": "7f3fb6a121eddca7845b3fdda34c3bf6c1dd912431ae09367d59cb2805e8ec79",
+      "disposition": "reference"
+    }
+  ]
+}
