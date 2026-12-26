@@ -67,6 +67,19 @@ class ReportTests(unittest.TestCase):
             r = public_report({**self.audit,'before-sync':sample},self.run_info)
             self.assertEqual(r['result'], 'MISSING-EVIDENCE')
 
+    def test_preflight_checkpoint_is_bounded(self):
+        failed = dict(self.run_info,compile='failure',inspect='skipped')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for value,expected in [('lunch','lunch'),('lunch\nPRIVATE',None)]:
+                (root/'checkpoint').write_text(value+'\n')
+                audit = dict(self.audit,phase='preflight',**load_audit(root))
+                report = public_report(audit,failed)
+                self.assertEqual(report.get('checkpoint'),expected)
+                self.assertEqual(report['reason'],'PREFLIGHT')
+                self.assertNotIn('PRIVATE',json.dumps(report))
+                self.assertNotIn('checkpoint',public_report(dict(audit,phase='graph'),failed))
+
     def test_missing_evidence(self):
         self.assertEqual(public_report(self.audit,self.run_info)['result'],'PASS-CI-BUILD')
         for name in ('source','build','inspection'):

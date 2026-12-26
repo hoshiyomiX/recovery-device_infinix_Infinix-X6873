@@ -7,6 +7,23 @@ import unittest
 
 
 class BuildTests(unittest.TestCase):
+    def test_preflight_checkpoint(self):
+        driver = Path('tools/fox-lunch.sh').resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'build').mkdir()
+            for script,expected,code in [
+                ('return 13','envsetup',13),
+                ('true','device-env',1),
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { echo PRIVATE; return 17; }','lunch',17),
+                ('export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD\nlunch() { export TARGET_PRODUCT=wrong; }','product',1)]:
+                (root/'build/envsetup.sh').write_text(script)
+                proc = subprocess.run(['bash',driver,root/'receipt','preflight'],cwd=root,capture_output=True,
+                                      env=dict(PATH=os.environ['PATH'],X6873_AUDIT=str(root)))
+                self.assertEqual(proc.returncode,code)
+                self.assertEqual(proc.stdout,b'')
+                self.assertEqual((root/'checkpoint').read_text().strip() if (root/'checkpoint').exists() else None, expected)
+
     def test_ci_rejects_private_inputs(self):
         driver = Path('tools/build-fox.sh').resolve()
         with tempfile.TemporaryDirectory() as tmp:

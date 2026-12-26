@@ -11,6 +11,10 @@ else:
     from runner import budget, cleaner_ok
 
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect')
+CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
+               'product','release','variant','device','arch','product-out','receipt',
+               'receipt-root','receipt-device','receipt-hash','checksum','source-recheck')
+TEXT_FIELDS = ('phase','reason','checkpoint')
 PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
 SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
 GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
@@ -82,6 +86,8 @@ def public_report(audit, run):
             phase = audit.get('phase') if stage=='compile' else stage
             report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
             if outcome=='failure':
+                if phase=='preflight' and audit.get('checkpoint') in CHECKPOINTS:
+                    report['checkpoint'] = audit['checkpoint']
                 reason = {'source':'SOURCE-DRIFT','preflight':'PREFLIGHT','patch':'PATCH',
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())
                 if stage=='prepare' and audit.get('reason') in ('BLOCKED-STOCK-INPUT','MISSING-DEPENDENCY'):
@@ -116,13 +122,13 @@ def public_report(audit, run):
 def load_audit(root):
     audit = {}
     source_hash = None
-    for name in SAMPLES + tuple(s+'-time' for s in STAGES) + ('source','build','inspection','phase','reason'):
-        path = root/(name if name in ('phase','reason') else name+'.json')
+    for name in SAMPLES + tuple(s+'-time' for s in STAGES) + ('source','build','inspection') + TEXT_FIELDS:
+        path = root/(name if name in TEXT_FIELDS else name+'.json')
         try:
             if path.resolve()!=path.absolute() or not path.is_file() or path.stat().st_size>2**20:
                 continue
             raw = path.read_bytes()
-            if name in ('phase','reason'):
+            if name in TEXT_FIELDS:
                 audit[name] = raw.decode().strip()
                 continue
             data = json.loads(raw)

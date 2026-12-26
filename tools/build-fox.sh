@@ -26,17 +26,20 @@ patches() {
 if [[ $1 == ci-build ]]; then
     ci() { python3 -B "$device/tools/ci/build.py" "$@" --top "$top" --audit "$AUDIT"; }
     session() (
+        echo session > "$AUDIT/checkpoint"
         mkdir -m 700 /tmp/X6873
         trap 'rm -f /tmp/X6873/fox_env.sh; rmdir /tmp/X6873' EXIT
         env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG=C.UTF-8 TZ=UTC FOX_BUILD_DEVICE=X6873 \
             JOBS="$JOBS" X6873_AUDIT="$AUDIT" ALLOW_MISSING_DEPENDENCIES=false \
             bash --noprofile --norc "$device/tools/fox-lunch.sh" /tmp/X6873/fox_env.sh "$1" > "$2/lunch.sha256" 2> "$2/lunch.log"
+        echo checksum > "$AUDIT/checkpoint"
         sha256sum --check --status "$2/lunch.sha256"
     )
     ci source --sha "$EXPECTED_SHA"
     echo preflight > "$AUDIT/phase"
     mkdir "$AUDIT/ci-preflight"
     session preflight "$AUDIT/ci-preflight"
+    echo source-recheck > "$AUDIT/checkpoint"
     ci preflight
     echo patch > "$AUDIT/phase"
     patches check > "$AUDIT/postimages.json"

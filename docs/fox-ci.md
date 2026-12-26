@@ -1,6 +1,7 @@
 # OrangeFox X6873: manual SP02 build
 
-**Rollout pending.** The [earlier pilot](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/51871307373)
+**Both capacity checks passed; build stopped at `PREFLIGHT`.**
+The [earlier pilot](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/51871307373)
 proved `PASS-SOURCE` only. Push and PR checks run offline host tests.
 
 [First dispatch, attempt 1](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/51940928383)
@@ -23,7 +24,23 @@ If disk alone is still short, `prepare` now selects up to four directories:
 `/usr/share/miniconda`. Each must exist on the workspace filesystem, with no
 symlinks in its path and no mounts at or below the directory. One SHA-pinned
 `endersonmenezes/free-disk-space` v4.1.1 batch removes only the selected
-folders. The additional space recovered has not yet been measured.
+folders.
+
+[Third dispatch, attempt 1](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52003706766)
+tested `fb2449355f5566543a684d8501d4f73b727e0605` on runner image
+`20261129.29.1` with 4 planned build jobs. `authorize`, `host`, `cleaner`,
+`capacity` and `sync` succeeded. Free space increased by 10,295,349,248 bytes
+between `before-cleaner` and `before-sync`.
+
+| Sample | Free bytes | Margin against applicable minimum |
+| --- | ---: | ---: |
+| `before-cleaner` | 109,185,998,848 | 7,851,859,968 bytes below 109 GiB |
+| `before-sync` | 119,481,348,096 | 2,443,489,280 bytes above 109 GiB |
+| `after-sync` | 32,511,033,344 | 2,446,262,272 bytes above 28 GiB |
+
+Sync took 747 seconds. The first failure was in `compile` after 105 seconds
+(`PREFLIGHT`, exit 1), before `mka` ran. `inspect` was skipped and no image
+was produced. The report upload succeeded.
 
 ## Run from GitHub
 
