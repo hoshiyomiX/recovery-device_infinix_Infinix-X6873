@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $GITHUB_EVENT_NAME == push && $GITHUB_REPOSITORY == hoshiyomiX/recovery-device_infinix_Infinix-X6873 ]]
+[[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == hoshiyomiX/recovery-device_infinix_Infinix-X6873 ]]
 [[ $GITHUB_REF == refs/heads/x6873/fox14-sp02 && $GITHUB_RUN_ATTEMPT == 1 ]]
 [[ $GITHUB_ACTOR_ID == "$OWNER_ID" && $PILOT_TRIGGER == "$GITHUB_ACTOR" ]]
-[[ $REQUESTED == true && $MODE == source ]]
+[[ $MODE == source ]]
 if [[ $1 == authorize ]]; then exit 0; fi
 [[ $GITHUB_RUN_ID =~ ^[0-9]+$ && $RUNNER_KIND == github-hosted && $RUNNER_ARCH == X64 && $RUNNER_OS == Linux ]]
 grep -qx VERSION_CODENAME=noble /etc/os-release

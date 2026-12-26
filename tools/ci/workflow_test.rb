@@ -33,7 +33,7 @@ raise 'host commands' unless job['steps'].filter_map { |s| s['run'] } == [
   'ruby tools/ci/workflow_test.rb', 'bash tools/ci/lint.sh', 'python3 -B tools/check_fox.py host'
 ]
 pilot = workflow('orfox_X6873')
-raise 'pilot events' unless pilot.fetch('on').keys == ['push']
+raise 'manual only' unless pilot.fetch('on').keys == ['workflow_dispatch']
 raise 'pilot host' unless pilot.dig('jobs','host','uses') == './.github/workflows/host.yml'
 fox = pilot.fetch('jobs').fetch('fox')
 raise 'pilot dependencies' unless fox['needs'] == %w[authorize host]

@@ -14,13 +14,14 @@ class PilotTests(unittest.TestCase):
             self.assertFalse(budget({**sample, key: sample[key]-1}, 'source')['ok'])
 
     def test_pilot_dispatch_matrix(self):
-        env = dict(GITHUB_EVENT_NAME='push', GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',
+        env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',
                    GITHUB_REF='refs/heads/x6873/fox14-sp02', GITHUB_ACTOR_ID='1', OWNER_ID='1',
                    GITHUB_ACTOR='owner', PILOT_TRIGGER='owner', GITHUB_RUN_ATTEMPT='1',
-                   REQUESTED='true', MODE='source')
+                   MODE='source')
         def allowed(**changes):
             return subprocess.run(['bash','tools/ci/run.sh','authorize'],env={'PATH':os.environ['PATH'], **env, **changes}).returncode == 0
         self.assertTrue(allowed())
+        self.assertFalse(allowed(GITHUB_EVENT_NAME='push'))
         for key in env:
             self.assertFalse(allowed(**{key:'other'}), key)
 
