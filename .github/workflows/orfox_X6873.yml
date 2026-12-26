@@ -1,97 +1,65 @@
-# Adapted from alpha@516bdc2:.github/workflows/orfox_X6873.yml
-name: OrangeFox X6873 (14.1 experimental)
+name: X6873 Fox source pilot
 'on':
   push:
     branches: [x6873/fox14-sp02]
-    paths: [.github/workflows/orfox_X6873.yml]
-  workflow_dispatch:
+    paths:
+      - .github/workflows/orfox_X6873.yml
+      - tools/fox_source.py
+      - tools/ci/**
+      - config/fox-14.1/**
 permissions:
   contents: read
-concurrency:
-  group: x6873-fox14-manual
-  cancel-in-progress: false
-
 jobs:
-  build:
-    if: github.repository == 'hoshiyomiX/recovery-device_infinix_Infinix-X6873' && github.ref == 'refs/heads/x6873/fox14-sp02'
+  authorize:
+    if: "startsWith(github.event.head_commit.message, 'ci(fox-source): ')"
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    env:
-      REPO_REV: v2.75
-      GIT_TERMINAL_PROMPT: '0'
+    timeout-minutes: 3
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - if: >-
+          github.repository != 'hoshiyomiX/recovery-device_infinix_Infinix-X6873' ||
+          github.ref != 'refs/heads/x6873/fox14-sp02' ||
+          github.actor_id != github.repository_owner_id ||
+          github.triggering_actor != github.actor || github.run_attempt != '1'
+        run: exit 1
+      - run: echo 'Source pilot authorized'
+  host:
+    needs: authorize
+    uses: ./.github/workflows/host.yml
+  fox:
+    needs: [authorize, host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    concurrency:
+      group: x6873-fox14-manual
+      cancel-in-progress: false
+    env:
+      OWNER_ID: ${{ github.repository_owner_id }}
+      PILOT_TRIGGER: ${{ github.triggering_actor }}
+      REQUESTED: "${{ startsWith(github.event.head_commit.message, 'ci(fox-source): ') }}"
+      MODE: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify Device Tree
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -B -m unittest discover -s tests -v
-      - name: Initialize workspace
-        run: |
-          mkdir "$RUNNER_TEMP/workspace"
-          echo "WORK=$RUNNER_TEMP/workspace" >> "$GITHUB_ENV"
-          echo "A=$RUNNER_TEMP/workspace/fox_14.1" >> "$GITHUB_ENV"
-      - name: Free Disk Space
-        run: |
-          df -h "$WORK"
-          for path in /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk; do
-            if (( $(df -B1 --output=avail "$WORK" | tail -1) >= 60*1024**3 )); then break; fi
-            if [[ -d $path && $(realpath "$path") == "$path" ]]; then
-              sudo rm -rf --one-file-system -- "$path"
-            fi
-          done
-          df -h "$WORK"
-          df -i "$WORK"
-      - name: Prepare the build environment
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -yq --no-install-recommends git-lfs gperf gcc-multilib g++-multilib \
-            libxml2-utils xsltproc bc lib32z1-dev lz4 libncurses-dev libssl-dev liblz4-dev \
-            libelf-dev lzop cpio flex bison build-essential rsync kmod
-          curl -fsSL 'https://gerrit.googlesource.com/git-repo/+/16f1a021f00cb62b8cc8b46e60b4a62060a37dac/repo?format=TEXT' | base64 -d > "$WORK/repo"
-          echo "d5a78beb87231cadcab6cf40a4db7ea563db70e67a21c249c99090fed6b448a7  $WORK/repo" | sha256sum -c -
-          chmod +x "$WORK/repo"
-          echo "$WORK" >> "$GITHUB_PATH"
-          df -h "$WORK"
-          (( $(df -B1 --output=avail "$WORK" | tail -1) >= 60*1024**3 )) || { echo '::error::BLOCKED-CAPACITY: need 60 GiB'; exit 1; }
-      - name: Configure Git
-        run: |
-          git config --global user.name 'Fox CI'
-          git config --global user.email 'fox-ci@example.invalid'
-          git config --global color.ui false
-          git config --global checkout.defaultRemote origin
-      - name: Sync OrangeFox sources and minimal manifest
+      - run: bash tools/ci/run.sh authorize
+      - id: prepare
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: bash tools/ci/run.sh prepare
+      - id: sync
         timeout-minutes: 60
-        run: |
-          git clone https://gitlab.com/OrangeFox/sync.git "$WORK/sync"
-          git -C "$WORK/sync" checkout --detach 361607de14684e0b32f5c691d17a2b9d67e683f0
-          python3 -c 'import os, pathlib, sys; from tools import fox_source as f; sys.exit(f.verify_bootstrap(pathlib.Path(os.environ["WORK"])/"sync", f.LOCKS) or 0)'
-          cd "$WORK/sync"
-          ./orangefox_sync.sh --branch 14.1 --path "$A"
-          test "$(git -C "$A/.repo/repo" rev-parse HEAD)" = 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
-      - name: Verify pinned sources and install event checkout
-        run: |
-          for path in bootable/recovery system/update_engine external/se_omapi vendor/recovery; do
-            rev=$(awk -v p="$path" '$1==p {print $2}' config/fox-14.1/source-pins.txt)
-            branch=fox_14.1
-            if [[ $path == vendor/recovery ]]; then branch=main; fi
-            test -z "$(git -C "$A/$path" status --porcelain)"
-            git -C "$A/$path" fetch origin "$rev"
-            git -C "$A/$path" checkout -B "$branch" "$rev"
-          done
-          python3 -B tools/fox_source.py --top "$A" --sync "$WORK/sync" --report "$WORK/source.json"
-          git worktree add --detach "$A/device/infinix/Infinix-X6873" "$GITHUB_SHA"
-          df -h "$A"
-          (( $(df -B1 --output=avail "$A" | tail -1) >= 28*1024**3 ))
-      - name: Building recovery
-        run: |
-          cd "$A"
-          env -i HOME="$HOME" PATH="$PATH" USER="$USER" LANG=C.UTF-8 FOX_BUILD_DEVICE=X6873 bash -e <<'BUILD'
-          source build/envsetup.sh
-          lunch twrp_X6873-ap2a-eng
-          build/soong/soong_ui.bash --make-mode nothing
-          mka -j4 adbd vendorbootimage
-          sha256sum out/target/product/Infinix-X6873/vendor_boot.img
-          BUILD
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: bash tools/ci/run.sh sync
+      - id: verify
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: bash tools/ci/run.sh verify-source
+      - if: ${{ !cancelled() }}
+        env:
+          PREPARE: ${{ steps.prepare.outcome }}
+          SYNC_RESULT: ${{ steps.sync.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+        run: python3 -B tools/ci/report.py

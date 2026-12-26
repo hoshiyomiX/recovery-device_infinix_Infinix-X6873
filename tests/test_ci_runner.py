@@ -1,0 +1,33 @@
+import os
+import subprocess
+import unittest
+from tools.ci.runner import budget
+from tools.ci.report import public_report
+
+
+class PilotTests(unittest.TestCase):
+    def test_source_budget(self):
+        sample = dict(cpu=4, ram_bytes=6 << 30, free_inodes=700000, free_bytes=36 << 30)
+        self.assertTrue(budget(sample, 'source')['ok'])
+        self.assertFalse(budget(sample, 'build')['ok'])
+        for key in ('ram_bytes', 'free_inodes', 'free_bytes'):
+            self.assertFalse(budget({**sample, key: sample[key]-1}, 'source')['ok'])
+
+    def test_pilot_dispatch_matrix(self):
+        env = dict(GITHUB_EVENT_NAME='push', GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',
+                   GITHUB_REF='refs/heads/x6873/fox14-sp02', GITHUB_ACTOR_ID='1', OWNER_ID='1',
+                   GITHUB_ACTOR='owner', PILOT_TRIGGER='owner', GITHUB_RUN_ATTEMPT='1',
+                   REQUESTED='true', MODE='source')
+        def allowed(**changes):
+            return subprocess.run(['bash','tools/ci/run.sh','authorize'],env={'PATH':os.environ['PATH'], **env, **changes}).returncode == 0
+        self.assertTrue(allowed())
+        for key in env:
+            self.assertFalse(allowed(**{key:'other'}), key)
+
+    def test_missing_source_evidence(self):
+        run = dict(sha='a'*40, attempt='1', run_id='42', sync='success', verify='success')
+        self.assertEqual(public_report({}, run)['result'], 'MISSING-EVIDENCE')
+        run.update(sync='failure', verify='skipped')
+        report = public_report({'log':'private'}, run)
+        self.assertEqual(report['first_failure'], 'sync')
+        self.assertNotIn('private', str(report))
