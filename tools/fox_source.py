@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -72,15 +73,13 @@ def diff_hash(root):
                       '--src-prefix=a/', '--dst-prefix=b/', '--'))
 
 
-def check_project(root, rev, dirty=None):
+def check_tracked(root, rev, dirty=None):
     if root.is_symlink() or not (root / '.git').exists():
         return 'missing checkout'
     if git(root, 'rev-parse', 'HEAD').decode().strip() != rev:
         return 'HEAD mismatch'
     if git(root, 'diff', '--cached', '--name-only', 'HEAD'):
         return 'staged changes'
-    if git(root, 'ls-files', '-o', '--exclude-standard'):
-        return 'untracked files'
     if any(item and not item.startswith(b'H ') for item in git(root, 'ls-files', '-v', '-z').split(b'\0')):
         return 'unexpected index flags'
     if diff_hash(root) != (dirty or digest(b'')):
@@ -88,7 +87,46 @@ def check_project(root, rev, dirty=None):
     return None
 
 
+def check_project(root, rev, dirty=None):
+    error = check_tracked(root, rev, dirty)
+    if error:
+        return error
+    if git(root, 'ls-files', '-o', '--exclude-standard'):
+        return 'untracked files'
+
+
+def check_sync_tree(sync, rev, *, top):
+    error = check_tracked(sync, rev)
+    if error:
+        return ['sync: ' + error]
+    marker = sync / 'fox_14.1_manifest.sav'
+    names = git(sync, 'ls-files', '--others', '-z').split(b'\0')[:-1]
+    try:
+        mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        if top is not None:
+            return ['SYNC-MISSING']
+        return ['SYNC-EXTRA'] if names else []
+    if top is None:
+        return ['SYNC-PREEXISTING']
+    if not stat.S_ISREG(mode):
+        return ['SYNC-TYPE']
+    if names != [marker.name.encode()]:
+        return ['SYNC-EXTRA']
+    expected = f'#\nMANIFEST_DIR={top.resolve(strict=True)}\n#\n'.encode()
+    with marker.open('rb') as stream:
+        return [] if stream.read(len(expected)+1) == expected else ['SYNC-CONTENT']
+
+
 def verify_bootstrap(sync, locks):
+    return verify_sync(sync, locks, None)
+
+
+def verify_post_sync(sync, locks, top):
+    return verify_sync(sync, locks, top)
+
+
+def verify_sync(sync, locks, top):
     pins = {}
     for line in (locks / 'sync.sha256').read_text().splitlines():
         sha, path = line.split()
@@ -96,16 +134,16 @@ def verify_bootstrap(sync, locks):
     scripts = {p: h for p, h in pins.items() if not p.startswith('manifests/')}
     if len(scripts) != 5 or 'orangefox_sync.sh' not in scripts or len(pins) != 8:
         return ['incomplete sync pins']
-    error = check_project(sync, SYNC)
-    if error:
-        return ['sync: ' + error]
+    errors = check_sync_tree(sync, SYNC, top=top)
+    if errors:
+        return errors
     return [p for p, h in scripts.items() if digest((sync / p).read_bytes()) != h]
 
 
 def verify_source(top: Path, sync: Path, locks: Path) -> list[str]:
     try:
         projects, critical, dirty, files = load_locks(locks)
-        errors = verify_bootstrap(sync, locks)
+        errors = verify_post_sync(sync, locks, top)
         if errors:
             return errors
         manifests = top / '.repo/manifests'

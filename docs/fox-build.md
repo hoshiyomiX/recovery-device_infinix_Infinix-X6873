@@ -9,6 +9,10 @@ Use a fresh Linux workspace. Check out OrangeFox/sync at
 four `patches/` files against `config/fox-14.1/sync.sha256` before running
 `./orangefox_sync.sh --branch 14.1 --path "$A"` from `$SYNC`.
 The `manifests/` checksums refer to original Git blobs under `$A/.repo`.
+Before sync the clone must be clean, including ignored files. Afterwards the
+only allowed extra file is the regular `fox_14.1_manifest.sav` at its root,
+containing exactly `#`, `MANIFEST_DIR=<canonical absolute A>`, `#` with LF
+after each line. This receipt alone does not prove the clones succeeded.
 Pin fresh OrangeFox clones to the revisions in `source-pins.txt` on local
 `fox_14.1` branches (`main` for `vendor/recovery`). Never reset a user tree.
 

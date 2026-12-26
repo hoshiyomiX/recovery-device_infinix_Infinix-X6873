@@ -1,9 +1,79 @@
+import os
 import subprocess
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools import fox_source as fox
+
+
+class ReceiptTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sync = Path(tmp.name) / 'sync'
+        self.sync.mkdir()
+        self.top = self.sync.parent / 'android'
+        self.top.mkdir()
+        self.marker = self.sync / 'fox_14.1_manifest.sav'
+        self.content = f'#\nMANIFEST_DIR={self.top}\n#\n'.encode()
+        fox.git(self.sync, 'init', '-q')
+        self.tracked = self.sync / 'tracked'
+        self.tracked.write_text('original')
+        fox.git(self.sync, 'add', '.')
+        fox.git(self.sync, '-c', 'user.name=test', '-c', 'user.email=test@example.org',
+                'commit', '-qm', 'initial')
+        self.rev = fox.git(self.sync, 'rev-parse', 'HEAD').decode().strip()
+
+    def post(self):
+        return fox.check_sync_tree(self.sync, self.rev, top=self.top)
+
+    def test_official_marker_is_phase_specific(self):
+        self.marker.write_bytes(self.content)
+        with patch.object(fox, 'SYNC', self.rev):
+            errors = fox.verify_source(self.top, self.sync, fox.LOCKS)
+            self.assertNotIn('sync: untracked files', errors)
+        self.assertIn('SYNC-PREEXISTING', fox.check_sync_tree(self.sync, self.rev, top=None))
+        self.assertEqual(self.post(), [])
+        self.assertEqual(fox.check_project(self.sync, self.rev), 'untracked files')
+        self.marker.unlink()
+        self.assertEqual(fox.check_sync_tree(self.sync, self.rev, top=None), [])
+
+    def test_marker_rejected(self):
+        self.assertIn('SYNC-MISSING', self.post())
+        for data in (b'', self.content+b'X', self.content.replace(b'\n', b'\r\n'),
+                     self.content.replace(b'android', b'other')):
+            self.marker.write_bytes(data)
+            self.assertIn('SYNC-CONTENT', self.post())
+        self.marker.unlink()
+        self.marker.mkdir()
+        self.assertIn('SYNC-TYPE', self.post())
+        self.marker.rmdir()
+        for target in (self.tracked, 'missing'):
+            self.marker.symlink_to(target)
+            self.assertIn('SYNC-TYPE', self.post())
+            self.marker.unlink()
+        os.mkfifo(self.marker)
+        self.assertIn('SYNC-TYPE', self.post())
+
+    def test_valid_marker_never_masks_drift(self):
+        self.marker.write_bytes(self.content)
+        (self.sync / '.git/info/exclude').write_text('*.sav\n')
+        for name in ('other.sav', 'line\nbreak', 'sub/extra'):
+            path = self.sync / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+            self.assertIn('SYNC-EXTRA', self.post())
+            path.unlink()
+        self.assertTrue(fox.check_sync_tree(self.sync, '0'*40, top=self.top))
+        fox.git(self.sync, 'update-index', '--skip-worktree', 'tracked')
+        self.assertTrue(self.post())
+        fox.git(self.sync, 'update-index', '--no-skip-worktree', 'tracked')
+        self.tracked.write_text('changed')
+        self.assertTrue(self.post())
+        fox.git(self.sync, 'add', 'tracked')
+        self.assertTrue(self.post())
 
 
 class SourceTests(unittest.TestCase):
