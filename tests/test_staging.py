@@ -8,6 +8,67 @@ from pathlib import Path
 
 
 class ModuleTests(unittest.TestCase):
+    def test_index_requires_pins(self):
+        from tools.stage_recovery import indexed_plan, plan_digest
+        from tools.stock_image import PINS
+        plan = indexed_plan()
+        self.assertEqual(plan_digest(plan), PINS['install_plan_sha256'])
+        self.assertEqual(len(plan), 6)
+        if os.getenv('STOCK'):
+            from tools.stage_recovery import checked_plan
+            self.assertEqual(plan, checked_plan(Path(os.environ['STOCK'])))
+
+    def test_input_exclusive(self):
+        for flags in [['--stock','bad'],['--compare-index','bad']]:
+            result = subprocess.run([sys.executable,'-B','tools/stage_recovery.py','--check','--ci-index',*flags],
+                                    capture_output=True)
+            self.assertEqual(result.returncode,2)
+
+    def test_index_hook_without_stock(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            root = top/'out/target/product/Infinix-X6873/recovery/root'
+            audit = top/'audit'
+            audit.mkdir()
+            etc = root/'system/etc'
+            etc.mkdir(parents=True)
+            for name in ('recovery.fstab','twrp.flags'):
+                shutil.copy(Path('recovery/root/system/etc')/name, etc/name)
+            recipe = f'''include {Path.cwd()}/BoardConfig.mk
+DEVICE_PATH := {Path.cwd()}
+TARGET_RECOVERY_ROOT_OUT := out/target/product/Infinix-X6873/recovery/root
+all:
+\t$(BOARD_RECOVERY_IMAGE_PREPARE)
+'''
+            def run(*args):
+                return subprocess.run(['make','-f','-',f'X6873_AUDIT={audit}',*args],input=recipe,
+                                      cwd=top,text=True,capture_output=True,env={'PATH':os.environ['PATH']})
+            for args in [[],['X6873_CI=1','X6873_STOCK=bad'],['X6873_CI=1','STOCK=bad'],['X6873_CI=2']]:
+                self.assertNotEqual(run(*args).returncode,0)
+                self.assertFalse((root/'lib').exists())
+            result = run('X6873_CI=1')
+            self.assertEqual(result.returncode,0,result.stderr)
+            receipt = json.loads((audit/'owners.json').read_bytes())
+            self.assertEqual(receipt['stock_input'],'index')
+            self.assertEqual(len(receipt['owners']),6)
+            self.assertNotEqual(run('X6873_CI=1').returncode,0)
+
+    @unittest.skipUnless(os.getenv('STOCK'), 'private stock required')
+    def test_stage_parity(self):
+        from tools.platform_index import canonical, platform_index
+        from tools.stock_image import inspect_vendor_boot
+        from tools.stage_recovery import compare_index
+        stock = Path(os.environ['STOCK'])
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp)/'index.json'
+            candidate.write_bytes(canonical(platform_index(inspect_vendor_boot(stock,include_module_lists=True))))
+            proof = compare_index(stock,candidate)
+            self.assertEqual((proof['plan_diff'],proof['staged_diff']), (0,0))
+            candidate.write_bytes(candidate.read_bytes()+b' ')
+            with self.assertRaises(ValueError):
+                compare_index(stock,candidate)
+
     @unittest.skipUnless(shutil.which('clang') and shutil.which('ld.lld'), 'AArch64 cross linker required')
     def test_effective_service_requires_real_providers(self):
         from tools import elf_audit

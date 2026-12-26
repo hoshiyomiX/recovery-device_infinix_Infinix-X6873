@@ -5,10 +5,12 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import check_fstab, module_audit, payload
+from tools.platform_index import canonical, platform_index, project_index, load_platform_index, CONFIG, PINS
 from tools.elf_audit import inspect, trace_service
 from tools.stock_image import (ROOT, MODULE_LISTS, TOUCH, compare_platform, digest,
                                inspect_vendor_boot, require, validate_ledger)
@@ -101,9 +103,19 @@ def plan_install(assets, stock, ledger):
 
 
 def checked_plan(stock_path, output=None):
+    return validated_plan(inspect_vendor_boot(stock_path, include_module_lists=True), output)
+
+
+def indexed_plan(output=None):
+    view = load_platform_index(CONFIG/'platform-index.json', CONFIG/'stock.json')
+    plan = validated_plan(view,output)
+    require(plan_digest(plan)==PINS.get('install_plan_sha256'), 'install plan pin')
+    return plan
+
+
+def validated_plan(stock, output=None):
     errors = payload.verify_archive(ARCHIVE)
     require(not errors, str(errors))
-    stock = inspect_vendor_boot(stock_path, include_module_lists=True)
     platform = {e['path']:e['sha256'] for e in stock['entries']['platform'] if e['type'] == 'file'}
     source = ROOT/'recovery/root'
     for tree in [source] if output is None else [source, output]:
@@ -114,6 +126,40 @@ def checked_plan(stock_path, output=None):
             require((output/name).read_bytes() == (source/name).read_bytes(), 'output drift '+name)
     ledger = json.loads((ROOT/'config/sp02/install.json').read_bytes())
     return plan_install(payload.load_assets(ARCHIVE), stock, ledger)
+
+
+def plan_digest(plan):
+    rows = []
+    for item in sorted(plan, key=lambda r:r['destination']):
+        require(digest(item['data']) == item['sha256'], 'plan data')
+        rows.append({k:v for k,v in item.items() if k != 'data'})
+    return digest(canonical(dict(ledger=digest((ROOT/'config/sp02/install.json').read_bytes()), owners=rows)))
+
+
+def compare_index(stock_path, index):
+    stock = inspect_vendor_boot(stock_path, include_module_lists=True)
+    require(index.is_file() and not index.is_symlink(), 'private index')
+    raw = index.read_bytes()
+    require(raw == canonical(platform_index(stock)), 'private index mismatch')
+    projected = project_index(json.loads(raw))
+    def rehearse(root, view):
+        for name in (check_fstab.RECOVERY, check_fstab.FLAGS):
+            dest = root/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((ROOT/'recovery/root'/name).read_bytes())
+        plan = validated_plan(view,root)
+        stage(root,plan)
+        files = {p.relative_to(root):(p.lstat().st_mode, p.read_bytes() if p.is_file() else None)
+                 for p in root.rglob('*')}
+        return plan, files
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        plan, files = rehearse(root/'stock',stock)
+        other, staged = rehearse(root/'index',projected)
+        require(plan==other, 'plan mismatch')
+        require(files==staged, 'staging mismatch')
+    return dict(plan_diff=0, staged_diff=0, destinations=len(plan),
+                platform_index_sha256=digest(raw), install_plan_sha256=plan_digest(plan))
 
 
 def stage(root, plan):
@@ -141,9 +187,18 @@ def main():
     modes.add_argument('--apply', action='store_true')
     parser.add_argument('--root', type=Path)
     parser.add_argument('--stock', type=Path, default=os.getenv('STOCK'))
+    parser.add_argument('--compare-index', type=Path)
+    parser.add_argument('--ci-index', action='store_true')
     args = parser.parse_args()
-    if not args.stock or args.apply != bool(args.root):
-        parser.error('stock required; specify --root only with --apply')
+    if args.ci_index and (args.stock or args.compare_index or 'STOCK' in os.environ or 'X6873_STOCK' in os.environ):
+        parser.error('CI index cannot use stock')
+    if not (args.stock or args.ci_index) or args.apply != bool(args.root):
+        parser.error('stock or CI index required; specify --root only with --apply')
+    if args.compare_index:
+        if not args.check:
+            parser.error('--compare-index requires --check')
+        print(json.dumps(compare_index(args.stock,args.compare_index)))
+        return
     if args.apply:
         root = Path.cwd()/'out/target/product/Infinix-X6873/recovery/root'
         require(args.root == root and root.resolve() == root and root.is_dir(), 'product output')
@@ -151,12 +206,15 @@ def main():
         require(audit.is_dir() and audit == audit.resolve() and not audit.is_relative_to(root), 'audit path')
         receipt = audit/'owners.json'
         require(not receipt.exists() and not receipt.is_symlink(), 'stale owners')
-    plan = checked_plan(args.stock, args.root)
-    report = dict(scope='touch-only', elf=audit_elf(),
+    plan = indexed_plan(args.root) if args.ci_index else checked_plan(args.stock, args.root)
+    report = dict(scope='touch-only', elf=audit_elf(), install_plan_sha256=plan_digest(plan),
+                  stock_input='index' if args.ci_index else 'stock',
                   fstab_shadow=dict(destination=check_fstab.RECOVERY, owner='fox:device',
                                     previous=check_fstab.SHADOW_SHA,
                                     sha256=digest((ROOT/'recovery/root'/check_fstab.RECOVERY).read_bytes())),
                   owners=[{k:v for k,v in item.items() if k != 'data'} for item in plan])
+    if args.ci_index:
+        report['platform_index_sha256'] = PINS['platform_index_sha256']
     if args.apply:
         stage(root, plan)
         with receipt.open('x') as stream:

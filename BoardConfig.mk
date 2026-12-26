@@ -157,11 +157,18 @@ TW_MAX_BRIGHTNESS := 255
 TW_LOAD_VENDOR_BOOT_MODULES := true
 TW_LOAD_VENDOR_MODULES := "adaptive-ts.ko focaltech_ft3683g.ko"
 
-# Local stock-backed rehearsal only. Expand the output path after product setup.
+# Select one staging input. Expand the output path after product setup.
+ifeq ($(X6873_CI),1)
+X6873_STAGE_INPUT = $(if $(strip $(X6873_STOCK)$(STOCK)),,--ci-index)
+else ifeq ($(X6873_CI),)
+X6873_STAGE_INPUT = $(if $(strip $(X6873_STOCK)),--stock "$(X6873_STOCK)")
+else
+X6873_STAGE_INPUT :=
+endif
 BOARD_RECOVERY_IMAGE_PREPARE = \
-    test -n "$(X6873_STOCK)" && test -n "$(X6873_AUDIT)" && \
+    test -n "$(if $(X6873_STAGE_INPUT),yes)" && test -n "$(X6873_AUDIT)" && \
     AUDIT="$(X6873_AUDIT)" python3 -B "$(DEVICE_PATH)/tools/stage_recovery.py" \
-        --apply --stock "$(X6873_STOCK)" --root "$(abspath $(TARGET_RECOVERY_ROOT_OUT))"
+        --apply $(X6873_STAGE_INPUT) --root "$(abspath $(TARGET_RECOVERY_ROOT_OUT))"
 TW_DEVICE_VERSION := X6873
 TW_CUSTOM_CPU_TEMP_PATH := /sys/devices/virtual/thermal/thermal_zone31/temp
 

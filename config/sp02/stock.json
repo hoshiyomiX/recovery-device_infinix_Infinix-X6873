@@ -1,5 +1,7 @@
 {
   "provenance": "candidate",
+  "platform_index_sha256": "0fcf5d96e997bcb34feddee34188786623e61cdeb3721052a269aa83cebde5e5",
+  "install_plan_sha256": "0058c893159361ae4e3c26ac2ef7812666b3444a24af56d7d589c443da00edbf",
   "sha256": "74c0fded4c145a93502c8c4562d0e25ae537d8184e32a60ec02ff0e451505cf7",
   "dtb": "72e1124afc917fce7bd3ab13b62c4c530f99b6e4aedde7149a2a9f903fbdee93",
   "platform": "f5c6da6ede7fc9da651a6fa2aab105ef491f867953c4c318952b64da9691dd50",
