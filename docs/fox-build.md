@@ -62,3 +62,18 @@ symbol versions with archived module exports. `external_crc` compares against
 recorded Android provider observations only; those providers are absent from
 the archive. Kernel exports, firmware requests and recovery loading need
 separate evidence. The weak import does not establish an opsMediator provider.
+
+### T5 local touch staging
+
+`python3 -B tools/stage_recovery.py --check --stock "$STOCK"` needs GNU or
+LLVM readelf. It plans two recovery-only touch modules, candidate firmware and
+three metadata overrides derived from the pinned PLATFORM. Normal boot order
+and soft dependencies stay stock. The ELF inventory compares DT_NEEDED with
+the donor; the 14 source library names still require actual Fox providers.
+
+The local `BOARD_RECOVERY_IMAGE_PREPARE` hook requires explicit absolute Make
+variables `X6873_STOCK` and `X6873_AUDIT`, fresh product output and private
+audit directory. It accepts only the canonical X6873 recovery root under the
+Android top. `owners.json` records intended CPIO uid/gid; verify those in the
+built image. Discard partial outputs before retrying. No public runner input
+or complete recovery build is enabled by this hook.

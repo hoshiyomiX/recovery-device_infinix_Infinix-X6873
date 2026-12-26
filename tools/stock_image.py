@@ -54,7 +54,7 @@ def legacy_lz4(data):
     return bytes(output)
 
 
-def cpio_entries(data):
+def cpio_entries(data, *, include_module_lists=False):
     entries, seen = [], {}
     pos = 0
     while pos+110 <= len(data):
@@ -84,6 +84,9 @@ def cpio_entries(data):
         require(kind and (kind != 'dir' or not size) and (kind != 'file' or links == 1), 'entry type')
         seen[name] = kind
         entry = dict(path=name, type=kind, mode=mode, uid=uid, gid=gid, size=size, sha256=digest(body))
+        if include_module_lists and name in MODULE_LISTS:
+            require(kind == 'file' and size < 1 << 20, 'module list')
+            entry['text'] = body.decode('ascii')
         if kind == 'symlink':
             # Absolute links belong to the Android root, never the host.
             target = body.decode()
@@ -112,7 +115,10 @@ def inspect_avb(data):
     return dict(algorithm=0, image_size=size, digest=hashed.hexdigest(), fingerprint=PINS['fingerprint'])
 
 
-def inspect_vendor_boot(path: Path) -> dict:
+MODULE_LISTS = {'lib/modules/modules.'+suffix for suffix in ('load','load.recovery','dep','alias','softdep')}
+
+
+def inspect_vendor_boot(path: Path, *, include_module_lists=False) -> dict:
     require(not path.is_symlink() and path.is_file() and path.stat().st_size == 64 << 20, 'image size')
     data = path.read_bytes()
     magic, version, page, kernel, ramdisk, total = struct.unpack_from('<8s5I', data)
@@ -139,7 +145,8 @@ def inspect_vendor_boot(path: Path) -> dict:
     entries = {}
     for key, fragment in zip(('platform','recovery'), fragments):
         start = page+fragment['offset']
-        entries[key] = cpio_entries(legacy_lz4(data[start:start+fragment['size']]))
+        entries[key] = cpio_entries(legacy_lz4(data[start:start+fragment['size']]),
+                                    include_module_lists=include_module_lists and key == 'platform')
     return dict(header=dict(version=version, page_size=page, ramdisk_size=total), fragments=fragments,
                 dtb=PINS['dtb'], bootconfig=0, avb=avb, entries=entries, sha256=sha, provenance='candidate')
 
@@ -160,8 +167,12 @@ def compare_platform(stock: dict, assets: dict) -> dict:
     return dict(platform_matches=matches, dtb_match=True, stock_modules=len(mods), extra_modules=len(donor)-len(mods))
 
 
+TOUCH = {'lib/modules/adaptive-ts.ko':'focaltech_ft3683g.ko',
+         'lib/modules/focaltech_ft3683g.ko':'TW_LOAD_VENDOR_MODULES',
+         'vendor/firmware/focaltech_ts_fw.bin':'focaltech_ft3683g.ko'}
+
+
 def validate_ledger(ledger, assets, stock=None):
-    """T4 records existing owners only. New installs require T5 provider review."""
     donor = json.loads(payload.DONOR.read_bytes())
     extras = {x['path']:x for x in donor['overlay_extras']}
     require(set(ledger) == {'assets','overlay_extras','base_only'}, 'ledger sections')
@@ -178,9 +189,17 @@ def validate_ledger(ledger, assets, stock=None):
             path = record['path']
             sha = inventory[path]['sha256']
             action = record['disposition']
-            require(record['source_sha256'] == sha and record['reason'].strip() and
-                    record['consumers'] == [], 'provenance: '+path)
+            require(record['source_sha256'] == sha and record['reason'].strip(), 'provenance: '+path)
             dest = record['destination']
+            relative = path.removeprefix('recovery/root/')
+            if section == 'assets' and relative in TOUCH:
+                require(action == 'install' and dest == relative and dest not in destinations and
+                        dest not in platform and record['owner'] == 'sp02:touch' and
+                        record['consumers'] == [TOUCH[dest]], 'touch candidate: '+path)
+                destinations.add(dest)
+                counts[action] += 1
+                continue
+            require(record['consumers'] == [], path)
             if section == 'overlay_extras':
                 require(action == extras[path]['disposition'], path)
             elif not path.startswith('recovery/root/'):

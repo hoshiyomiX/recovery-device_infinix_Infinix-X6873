@@ -246,11 +246,13 @@
     {
       "path": "recovery/root/lib/modules/adaptive-ts.ko",
       "source_sha256": "35f2abd08c5cd295b01195c78ae6f2bd1c02ee79a60e7b0b0bb19df914001547",
-      "disposition": "quarantine",
-      "owner": null,
-      "destination": null,
-      "reason": "Pending module consumer and provider review",
-      "consumers": []
+      "disposition": "install",
+      "owner": "sp02:touch",
+      "destination": "lib/modules/adaptive-ts.ko",
+      "reason": "Recovery touch candidate; runtime firmware request requires hardware confirmation",
+      "consumers": [
+        "focaltech_ft3683g.ko"
+      ]
     },
     {
       "path": "recovery/root/lib/modules/adsp.ko",
@@ -714,11 +716,13 @@
     {
       "path": "recovery/root/lib/modules/focaltech_ft3683g.ko",
       "source_sha256": "eaae70d2001a547555384be798a4c393174f92ad595e9e6f309283f7385c8c17",
-      "disposition": "quarantine",
-      "owner": null,
-      "destination": null,
-      "reason": "Pending module consumer and provider review",
-      "consumers": []
+      "disposition": "install",
+      "owner": "sp02:touch",
+      "destination": "lib/modules/focaltech_ft3683g.ko",
+      "reason": "Recovery touch candidate; runtime firmware request requires hardware confirmation",
+      "consumers": [
+        "TW_LOAD_VENDOR_MODULES"
+      ]
     },
     {
       "path": "recovery/root/lib/modules/ged.ko",
@@ -4026,11 +4030,13 @@
     {
       "path": "recovery/root/vendor/firmware/focaltech_ts_fw.bin",
       "source_sha256": "637aacd5f0a11376bc6bcb7f00712eecee36c21e3277aa93aa2c8c9c23baf2d0",
-      "disposition": "quarantine",
-      "owner": null,
-      "destination": null,
-      "reason": "Pending firmware consumer and provider review",
-      "consumers": []
+      "disposition": "install",
+      "owner": "sp02:touch",
+      "destination": "vendor/firmware/focaltech_ts_fw.bin",
+      "reason": "Recovery touch candidate; runtime firmware request requires hardware confirmation",
+      "consumers": [
+        "focaltech_ft3683g.ko"
+      ]
     },
     {
       "path": "recovery/root/vendor/firmware/haptic_config.bin",

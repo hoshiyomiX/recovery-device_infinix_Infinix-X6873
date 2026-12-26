@@ -43,7 +43,6 @@ BOARD_KERNEL_SEPARATED_DTBO := true
 # Kernel
 TARGET_NO_KERNEL := true
 BOARD_RAMDISK_USE_LZ4 := true
-TARGET_PREBUILT_DTB := $(DEVICE_PATH)/prebuilt/dtb.img
 
 BOARD_BOOT_HEADER_VERSION := 4
 BOARD_KERNEL_BASE := 0x3fff8000
@@ -52,12 +51,10 @@ BOARD_KERNEL_TAGS_OFFSET := 0x07c88000
 BOARD_PAGE_SIZE := 4096
 BOARD_TAGS_OFFSET := 0x07c88000
 BOARD_RAMDISK_OFFSET := 0x26f08000
-BOARD_DTB_SIZE := 411359
 BOARD_DTB_OFFSET := 0x07c88000
 BOARD_VENDOR_BASE := 0x3fff8000
 BOARD_VENDOR_CMDLINE := bootopt=64S3,32N2,64N2
 
-BOARD_MKBOOTIMG_ARGS += --dtb $(TARGET_PREBUILT_DTB)
 BOARD_MKBOOTIMG_ARGS += --vendor_cmdline $(BOARD_VENDOR_CMDLINE)
 BOARD_MKBOOTIMG_ARGS += --pagesize $(BOARD_PAGE_SIZE) --board ""
 BOARD_MKBOOTIMG_ARGS += --kernel_offset $(BOARD_KERNEL_OFFSET)
@@ -146,6 +143,13 @@ TARGET_USES_LOGD := true
 TARGET_USES_MKE2FS := true
 TW_MAX_BRIGHTNESS := 255
 TW_LOAD_VENDOR_BOOT_MODULES := true
+TW_LOAD_VENDOR_MODULES := "adaptive-ts.ko focaltech_ft3683g.ko"
+
+# Local stock-backed rehearsal only. Expand the output path after product setup.
+BOARD_RECOVERY_IMAGE_PREPARE = \
+    test -n "$(X6873_STOCK)" && test -n "$(X6873_AUDIT)" && \
+    AUDIT="$(X6873_AUDIT)" python3 -B "$(DEVICE_PATH)/tools/stage_recovery.py" \
+        --apply --stock "$(X6873_STOCK)" --root "$(abspath $(TARGET_RECOVERY_ROOT_OUT))"
 TW_DEVICE_VERSION := X6873
 TW_CUSTOM_CPU_TEMP_PATH := /sys/devices/virtual/thermal/thermal_zone31/temp
 
