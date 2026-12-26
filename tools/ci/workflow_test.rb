@@ -16,6 +16,7 @@ def workflow(name)
   doc = Psych.safe_load(raw, aliases: false)
   raise 'permissions' unless doc.fetch('permissions') == {'contents'=>'read'}
   doc.fetch('jobs').each do |id, job|
+    raise 'job condition' if job.key?('if')
     raise 'continue' if job.key?('continue-on-error')
     raise 'job permissions' if job.key?('permissions')
     job.fetch('steps', []).each do |step|
@@ -41,14 +42,22 @@ raise 'host events' unless host.fetch('on') == {'push'=>{'branches'=>%w[twrp-12.
 raise 'host jobs' unless host['jobs'].keys == ['host']
 job = host.fetch('jobs').fetch('host')
 raise 'timeout' unless job['timeout-minutes'] == 10 && job['steps'].size == 4 && job['steps'].first.key?('uses')
-raise 'host commands' unless job['steps'].filter_map { |s| s['run'] } == [
-  'ruby tools/ci/workflow_test.rb', 'bash tools/ci/lint.sh', 'python3 -B tools/check_fox.py host'
+raise 'host commands' unless job['steps'].drop(1) == [
+  {'run'=>'ruby tools/ci/workflow_test.rb'}, {'run'=>'bash tools/ci/lint.sh'}, {'run'=>'python3 -B tools/check_fox.py host'}
 ]
 raise 'workflow set' unless Dir['.github/workflows/*.{yml,yaml}'].sort.map { |p| File.basename(p) } == %w[fox14-build.yml host.yml]
 pilot = workflow('fox14-build')
 raise 'manual only' unless pilot.fetch('on') == {'workflow_dispatch'=>nil}
 raise 'jobs' unless pilot['jobs'].keys.sort == %w[authorize fox host]
 raise 'auth' unless pilot.dig('jobs','authorize','timeout-minutes') == 3 && pilot.dig('jobs','host','needs')=='authorize'
+deny = ["github.event_name != 'workflow_dispatch'",
+        "github.repository != 'hoshiyomiX/recovery-device_infinix_Infinix-X6873'",
+        "github.ref != 'refs/heads/x6873/fox14-sp02'",
+        'github.actor_id != github.repository_owner_id',
+        'github.triggering_actor != github.actor', "github.run_attempt != '1'"].join(' || ')
+raise 'authorization steps' unless pilot.dig('jobs','authorize','steps') == [
+  {'if'=>deny,'run'=>'exit 1'}, {'run'=>"echo 'Build authorized'"}
+]
 raise 'secrets' if pilot['jobs'].values.any? { |job| job.key?('secrets') }
 raise 'pilot host' unless pilot.dig('jobs','host','uses') == './.github/workflows/host.yml'
 fox = pilot.fetch('jobs').fetch('fox')
