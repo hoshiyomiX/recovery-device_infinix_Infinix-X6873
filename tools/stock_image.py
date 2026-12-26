@@ -226,16 +226,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stock', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--export-index', type=Path)
     args = parser.parse_args()
     root = ROOT/'payload/sp02'
     errors = payload.verify_archive(root)
     if errors:
         raise SystemExit('\n'.join(errors))
-    stock = inspect_vendor_boot(args.stock)
+    stock = inspect_vendor_boot(args.stock, include_module_lists=bool(args.export_index))
     assets = payload.load_assets(root)
     stock['comparison'] = compare_platform(stock, assets)
     stock['ownership'] = validate_ledger(json.loads((ROOT/'config/sp02/install.json').read_bytes()), assets, stock)
     os.umask(0o077)
+    if args.export_index:
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from tools.platform_index import canonical, platform_index
+        require(args.export_index.resolve()!=args.report.resolve() and
+                all(not p.resolve().is_relative_to(ROOT) and not p.exists() and not p.is_symlink()
+                    for p in (args.export_index,args.report)), 'private outputs')
+        try:
+            raw = canonical(platform_index(stock))
+        except (ValueError, KeyError) as error:
+            raise SystemExit('BLOCKED-STOCK-INPUT') from error
+        with args.export_index.open('xb') as stream:
+            stream.write(raw)
+        for entry in stock['entries']['platform']:
+            entry.pop('text',None)
     with args.report.open('x') as report:
         json.dump(stock, report, indent=2)
     print(json.dumps(dict(provenance=stock['provenance'], **stock['comparison'])))
