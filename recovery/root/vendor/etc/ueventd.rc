@@ -1,0 +1,6 @@
+# X6873 SP02 nodes. Input and firmware paths belong to system/etc/ueventd.rc.
+/dev/mobicore       0600 system system
+/dev/mobicore-user  0660 system system
+/dev/teeperf        0660 system system
+/dev/rpmb0          0600 root root
+/dev/touch          0660 root system

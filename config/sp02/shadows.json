@@ -1,0 +1,17 @@
+{
+  "system/etc/init/mtk-plpath-utils.rc": {
+    "previous": "72332701e861794a45f6f7d625441c79ac55975a14ab80e2b3fa6321d53a39f4",
+    "sha256": "cb7adb08c8f8a8d80534f761cce557957cc7ab49ede4ca325eb5af8dd93257ec",
+    "reason": "No preloader link utility in recovery"
+  },
+  "system/etc/init/servicemanager.recovery.rc": {
+    "previous": "d1b15de253f585e67db350ed7d3f6fff5ac64d7f158008db0877357dfee47af3",
+    "sha256": "f144b60d8e517e5ae8ef1cbcd88979b9035d663ca6958035d0344de96882309c",
+    "reason": "Fox owns servicemanager"
+  },
+  "system/etc/ueventd.rc": {
+    "previous": "448643d97931883b908e8989aed594c9d31bcb8295da39c954ca3879b26ca5e5",
+    "sha256": "323f41887bc026c3ccdbc878831bb23ebfe55574f5c823dc176afa6b20d2c6d0",
+    "reason": "Single vendor node import"
+  }
+}

@@ -36,6 +36,8 @@ AB_OTA_PARTITIONS += \
 
 PRODUCT_PROPERTY_OVERRIDES += ro.twrp.vendor_boot=true
 
+PRODUCT_PACKAGES += tee_mount_check
+
 # Dynamic Partitions
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 
@@ -64,11 +66,6 @@ PRODUCT_PACKAGES += \
 # Keystore Hal
 PRODUCT_PACKAGES += \
     android.system.keystore2
-
-# MTK plpath utils
-PRODUCT_PACKAGES += \
-    mtk_plpath_utils \
-    mtk_plpath_utils.recovery
 
 # Security
 PRODUCT_PACKAGES += \

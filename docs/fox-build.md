@@ -144,3 +144,22 @@ on the combined tree with actual DT evidence, not a placeholder empty list.
 All DT fstab overrides currently require review. The source check cannot prove
 the compiled parser's choices, mapper creation, mount failure behavior or CE.
 T7 must supply a verified persist mount and gated Trustonic startup.
+## T7 init source check
+
+`python3 -B tools/validate-init.py --root recovery/root --profile fox14-source`
+checks the overlay and the offline SP02 interface candidates separately.
+Only `tee_mount_check` is installed by this change. Its readiness flag requires
+an ext4 read-only persist mount, the by-name block identity, the real registry
+directory and three character devices. No registry contents are read.
+The observed Android UDC is `11201000.usb0`; recovery transitions, SELinux,
+property access and read-only daemon compatibility still require device checks.
+
+`config/sp02/trustonic.rc.in` is deliberately outside the ramdisk until the
+effective ELF search scope, provider selection and registration are verified.
+Stock lists 31 drivers; 23 are absent. Alpha adds 0715, 0717 and 0805 and
+omits stock 050d. Of the eight shared by stock and archive, the draft selects
+only stock-labelled utils (020f). Fingerprint (0507, 050d), DRM (0609, 4018,
+5020) and unconfirmed 0512…01 and 0721 are excluded. Do not infer the role
+of 0512…01 from the missing 0512…00. The four donor VINTF fragments remain
+uninstalled. `fox14-effective` requires real providers; a passing source check
+does not mean that recovery can decrypt data.

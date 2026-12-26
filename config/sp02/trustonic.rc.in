@@ -1,0 +1,47 @@
+# Offline candidate only. Requires reviewed SP02 providers and linker scope.
+service mobicore /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry -r /vendor/app/mcRegistry/020f0000000000000000000000000000.drbin
+    class core
+    user system
+    group system
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vendor.keymint-trustonic /vendor/bin/hw/android.hardware.security.keymint@3.0-service.trustonic
+    class early_hal
+    user system
+    group system
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vendor.gatekeeper-default /vendor/bin/hw/android.hardware.gatekeeper-service.trustonic
+    class early_hal
+    user system
+    group system
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+on property:vendor.recovery.persist_ready=1 && property:init.svc.servicemanager=running
+    start mobicore
+
+on property:vendor.recovery.persist_ready=1 && property:init.svc.servicemanager=running && property:init.svc.mobicore=running
+    start vendor.keymint-trustonic
+
+on property:vendor.recovery.persist_ready=1 && property:init.svc.servicemanager=running && property:init.svc.mobicore=running && property:ro.vendor.trustonic.ready=true
+    start vendor.gatekeeper-default
+
+on property:init.svc.mobicore=stopped
+    setprop vendor.recovery.persist_ready 0
+
+on property:init.svc.servicemanager=stopped
+    setprop vendor.recovery.persist_ready 0
+
+on property:init.svc.servicemanager=restarting
+    setprop vendor.recovery.persist_ready 0
+
+on property:vendor.recovery.persist_ready=0
+    stop vendor.gatekeeper-default
+    stop vendor.keymint-trustonic
+    stop mobicore
