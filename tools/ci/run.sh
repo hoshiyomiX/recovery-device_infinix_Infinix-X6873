@@ -21,13 +21,22 @@ if [[ $1 == prepare ]]; then
 fi
 [[ -d $audit && ! -L $audit && $1 =~ ^(prepare|capacity|sync|compile|inspect)$ ]]
 start=$(cut -d. -f1 /proc/uptime)
+monitor_pid=
 finish() {
     local rc=$? now
+    if [[ -n $monitor_pid ]]; then
+        kill "$monitor_pid" 2>/dev/null || :
+        wait "$monitor_pid" 2>/dev/null || :
+    fi
     now=$(cut -d. -f1 /proc/uptime)
     printf '{"seconds":%d,"code":%d}\n' "$((now-start))" "$rc" > "$audit/$1-time.json"
     exit "$rc"
 }
 trap 'finish "$1"' EXIT
+if [[ $1 == compile ]]; then
+    python3 -B tools/ci/heartbeat.py "$work" 2>/dev/null &
+    monitor_pid=$!
+fi
 exec >"$audit/$1.log" 2>&1
 case $1 in
     prepare)

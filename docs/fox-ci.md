@@ -1,6 +1,30 @@
 # OrangeFox X6873: manual SP02 build
 
-**Both lunch sessions passed; build stopped in Soong.**
+**Runner disconnected during compilation.**
+[Eighth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52024961907)
+on `1a57437` passed authorization, host checks, capacity and sync. GitHub
+reported lost runner communication. The compile step ended with a shutdown
+signal (exit 143) after 10m16s, well before its 135-minute timeout. Inspection,
+reporting and upload were skipped. No artifact was produced, so the last
+compile phase and resource usage at shutdown are unknown.
+
+[Ninth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52033895782)
+on the same commit also lost runner communication during compile (11m08s,
+exit 143). There were zero artifacts. Neither run establishes an OOM kill.
+
+### Stage 1 diagnostic design
+
+**Approaches.** Post-build sampling depends on runner survival. Instead, emit
+one sanitized line at compile start and every 30 seconds directly to Actions.
+Keep the current job count, swap, capacity checks and build commands for comparison.
+Use only known phases and numeric measurements: available memory, swap used,
+one-minute load, memory PSI, free disk and inodes, and the host OOM kill counter.
+Unavailable fields are null. An increase in the host counter does not identify
+the killed process. Keep build output private and preserve the build exit code.
+
+### Earlier runs
+
+**Previous global Soong failure.**
 [Seventh dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52019011052)
 on `9317bdc` reported eight undefined-module edges before Ninja target checks.
 All eight path and dependency SHA-256 pairs matched the pinned Android.bp files:
