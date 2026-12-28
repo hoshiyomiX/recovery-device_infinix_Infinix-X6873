@@ -1,6 +1,43 @@
 # OrangeFox X6873: manual SP02 build
 
-**Runner disconnected during compilation.**
+### Stage 2A: initial Soong parallelism
+
+[Baseline run 52058753639](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52058753639)
+on `e4bbe50` emitted 15 heartbeats before contact was lost. `soong` first
+appeared at 240 s and was still visible at 420 s. The last sample showed
+0.962 GiB available RAM, 2.955 GiB swap used, 21.32% memory PSI `some avg10`
+and 29.524 GiB free disk. `oom_kill` stayed at 0. This shows memory pressure,
+but does not establish why the runner disconnected. There was no artifact
+or evidence that `mka` ran.
+
+Only the initial `ci-build` invocation of `soong_ui.bash --make-mode ... nothing`
+uses the first N allowed CPUs and `-jN`, where N is the minimum of 2, `JOBS`
+and the allowed CPU count. Affinity setup failure stops the launch with
+`soong-affinity-setup`. Host tools and `mka` retain their normal parallelism.
+Keep the runner's existing swap and capacity checks. This tests a combined
+profile, not a hard RAM limit or either control in isolation.
+
+At `build/soong@e2019ecc`, explicit `-j` controls bootstrap Ninja (otherwise
+`NumCPU()+2`). `build/blueprint@cf7fdff3` starts tools with `env -i` and sets
+`GOMAXPROCS` from `runtime.NumCPU()`. Go 1.21.4 at `prebuilts/go/linux-x86@278e43da`
+uses Linux affinity for that count, so the launcher sets affinity before exec.
+
+Compare the 30-second heartbeats by phase, including any graph regeneration
+during `host-tools` or `mka`:
+
+- `swap_total_bytes`: host swap capacity from `SwapTotal`.
+- `soong_cpu_count`: CPUs allowed by the sampled `soong_build` process's affinity.
+- `soong_rss_bytes`: that process's `VmRSS` in bytes at sampling time, not
+  peak memory or total job usage.
+
+`null` means unknown. Process measurements require one identifiable `soong_build`
+under this build's output directory. Short runs can fall between samples;
+missing, inaccessible or ambiguous evidence cannot verify a limit. Reaching
+`host-tools` shows progress; apply the separate `PASS-CI-BUILD` and device
+criteria below.
+
+### Earlier runner disconnects
+
 [Eighth dispatch](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52024961907)
 on `1a57437` passed authorization, host checks, capacity and sync. GitHub
 reported lost runner communication. The compile step ended with a shutdown

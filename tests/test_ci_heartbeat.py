@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class HeartbeatTests(unittest.TestCase):
@@ -16,6 +17,7 @@ class HeartbeatTests(unittest.TestCase):
         self.audit.mkdir(parents=True)
         self.proc = self.work/'proc'
         self.proc.mkdir()
+        self.out = self.work/'fox_14.1/out'
 
     def test_public_measurements(self):
         from tools.ci.heartbeat import sample
@@ -29,6 +31,7 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(row['phase'], 'unknown')
         self.assertEqual(row['available_bytes'], 123*1024)
         self.assertEqual(row['swap_used_bytes'], 50*1024)
+        self.assertEqual(row.get('swap_total_bytes'), 81920)
         self.assertEqual(row['load1'], 2.75)
         self.assertGreater(row['free_bytes'], 0)
         self.assertGreater(row['free_inodes'], 0)
@@ -46,6 +49,61 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(row['psi_some10'], 1.25)
         for key in ('oom_kill', 'available_bytes', 'swap_used_bytes', 'load1'):
             self.assertIsNone(row[key])
+
+    def process(self, pid, target):
+        entry = self.proc/str(pid)
+        entry.mkdir()
+        (entry/'exe').symlink_to(target)
+        (entry/'status').write_text('Name:\tPRIVATE\nVmRSS:\t123 kB\n')
+        return entry
+
+    def assert_soong(self, cpus, rss):
+        from tools.ci.heartbeat import sample
+        row = sample(self.work, self.proc)
+        for key, expected in [('soong_cpu_count', cpus), ('soong_rss_bytes', rss),
+                              ('swap_total_bytes', None)]:
+            self.assertIn(key, row)
+            self.assertIs(type(row[key]), type(expected))
+            self.assertEqual(row[key], expected)
+        public = json.dumps(row, allow_nan=False)
+        for private in ('PRIVATE', str(self.work), 'soong_build', '"pid"'):
+            self.assertNotIn(private, public)
+        self.assertNotIn(831927, row.values())
+
+    def test_build_process_across_phases(self):
+        entry = self.process(831927, self.out/'soong/host/linux-x86/bin/soong_build')
+        for phase, subdir in [('soong', 'soong'), ('host-tools', ''), ('mka', '')]:
+            with self.subTest(phase=phase):
+                (self.audit/'phase').write_text(phase)
+                (entry/'exe').unlink()
+                (entry/'exe').symlink_to(self.out/subdir/'host/linux-x86/bin/soong_build')
+                with patch('os.sched_getaffinity', side_effect={831927: {3, 7}}.__getitem__):
+                    self.assert_soong(2, 125952)
+
+    @patch('os.sched_getaffinity', return_value={4})
+    def test_no_unique_build_process(self, affinity):
+        self.assert_soong(None, None)
+        self.process(100, self.out.parent/'out-other/soong_build')
+        self.process(101, self.out/'soong_build.old')
+        self.process(102, self.out/'../PRIVATE/soong_build')
+        self.assert_soong(None, None)
+        self.process(103, self.out/'host/linux-x86/bin/soong_build')
+        self.assert_soong(1, 125952)
+        self.process(104, self.out/'soong/host/linux-x86/bin/soong_build')
+        self.assert_soong(None, None)
+
+    def test_unavailable_process_evidence(self):
+        entry = self.process(831927, self.out/'host/linux-x86/bin/soong_build')
+        with patch('os.sched_getaffinity', side_effect=PermissionError('PRIVATE')):
+            self.assert_soong(None, 125952)
+        (entry/'status').write_text('VmRSS: -1 kB\n')
+        with patch('os.sched_getaffinity', return_value={7}):
+            self.assert_soong(1, None)
+        (entry/'status').write_text('VmRSS: 123 kB\n')
+        with patch('os.sched_getaffinity', side_effect=lambda pid: shutil.rmtree(entry) or {7}):
+            self.assert_soong(None, None)
+        self.proc.rmdir()
+        self.assert_soong(None, None)
 
     def compile_fixture(self, fail):
         tools = self.work/'fox_14.1/device/infinix/Infinix-X6873/tools'
