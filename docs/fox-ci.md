@@ -1,5 +1,35 @@
 # OrangeFox X6873: manual SP02 build
 
+### Stage 2A result: runner disconnected during Soong
+
+[Run 52295783148](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52295783148)
+on `bb90b7c7c26e8a418dcda4cb57eaa10c5f2c8cf8` (attempt 1) passed authorization,
+host checks, capacity and sync. GitHub reported lost runner communication;
+compile ended with exit 143 after 16 min 13 s. Inspection, reporting and
+upload were skipped (zero artifacts). No evidence reached `host-tools`,
+the five target checks or `mka`. CI build acceptance remains open.
+
+Both runs used runner 2.338.2 and image 20261129.29.1. The 33 samples in
+2A first showed source, preflight, lunch and Soong at 0, 150, 240 and 360 s.
+The table compares baseline → 2A by phase; memory and disk are in GiB.
+
+| Phase | Samples | Min available RAM | Max swap used | Min free disk | Max PSI some avg10 (%) |
+|---|---:|---:|---:|---:|---:|
+| source | 3 → 5 | 14.431 → 14.619 | 0.001 → 0.121 | 30.327 → 30.281 | 0.32 → 0.24 |
+| preflight | 3 → 3 | 14.427 → 14.493 | 0.119 → 0.120 | 30.215 → 30.167 | 0.30 → 0.18 |
+| lunch | 2 → 4 | 14.496 → 14.482 | 0.113 → 0.120 | 30.139 → 30.090 | 0.15 → 0.00 |
+| soong | 7 → 21 | 0.962 → 0.782 | 2.955 → 3.000 | 29.524 → 29.467 | 21.32 → 11.66 |
+
+All 20 identifiable `soong_build` samples showed two allowed CPUs. RSS ranged
+from 2.259 to 13.924 GiB. At 960 s all 3,221,221,376 swap bytes were in use.
+Free inodes bottomed at 17,956,165. `oom_kill` stayed at zero. The CPU limit
+was observable but memory pressure persisted; the disconnect cause is unproven.
+
+**Stage 2B capacity:** reaching 12 GiB swap needs 9,663,680,512 more bytes.
+The first post-sync heartbeat had 30.281 GiB free. Allocating there would
+leave 21.281 GiB, short of the 28 GiB gate by 6.719 GiB before growth.
+No independent filesystem was verified. No swap change or retry was made.
+
 ### Stage 2A: initial Soong parallelism
 
 [Baseline run 52058753639](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52058753639)
