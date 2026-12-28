@@ -1,7 +1,10 @@
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -130,26 +133,70 @@ get_build_var() {
     esac
 }
 step() { echo "$1" >> trace; if [[ $FAIL == "$1" ]]; then return 17; fi; }
-python3() { step "$3"; }
-m() { step tools; }
+python3() {
+    if [[ $2 == device/infinix/Infinix-X6873/tools/ci/build.py ]]; then step "$3"; else command python3 "$@"; fi
+}
+mask() { command python3 -c 'import os; print(sorted(os.sched_getaffinity(0)))' >> masks; }
+m() { mask; step tools; }
 mka() {
+    mask
     step mka || return $?
-    [[ $* == "-j3 adbd vendorbootimage X6873_CI=1 X6873_AUDIT=$PWD" ]] || return 18
+    local expected='-j3 adbd vendorbootimage'
+    if [[ $FAIL != private ]]; then expected+=" X6873_CI=1 X6873_AUDIT=$PWD"; fi
+    [[ $* == "$expected" ]] || return 18
     mkdir -p "$out"
     echo result > "$out/vendor_boot.img"
 }
 ''')
             soong = root/'build/soong/soong_ui.bash'
-            soong.write_text('#!'+shutil.which('bash')+'\n[[ $ALLOW_MISSING_DEPENDENCIES == true ]] || exit 18\necho soong >> trace\nif [[ $FAIL == soong ]]; then exit 17; fi\n')
+            launcher = root/'device/infinix/Infinix-X6873/tools/ci/soong.py'
+            launcher.parent.mkdir(parents=True)
+            launcher.symlink_to(Path('tools/ci/soong.py').resolve())
+            soong.write_text(f'#!{sys.executable}\n'+'''
+import json, os, signal, sys
+assert os.environ['ALLOW_MISSING_DEPENDENCIES'] == 'true'
+with open('trace', 'a') as trace:
+    print('soong', file=trace)
+with open('argv', 'w') as args:
+    json.dump(sys.argv[1:], args)
+print('private stdout', flush=True)
+print('private stderr', file=sys.stderr)
+if os.environ['FAIL'] == 'soong': sys.exit(17)
+if os.environ['FAIL'] == 'term': os.kill(os.getpid(), signal.SIGTERM)
+''')
             soong.chmod(0o755)
             steps = ['preflight','soong','tools','graph','mka']
-            for fail in steps+['']:
-                for name in ['trace','receipt']:
+            parent = sorted(os.sched_getaffinity(0))
+            cases = [(step,17,steps[:i+1]) for i,step in enumerate(steps)]
+            cases += [('setup',125,['preflight']), ('term',143,steps[:2]), ('',0,steps),
+                      ('private',0,['soong','tools','dependencies','mka'])]
+            for fail, code, expected in cases:
+                private = fail == 'private'
+                for name in ['trace','receipt','argv','masks','phase','soong.log','out/target/product/Infinix-X6873/vendor_boot.img']:
                     (root/name).unlink(missing_ok=True)
-                proc = subprocess.run(['bash',driver,root/'receipt','ci-build'],cwd=root,capture_output=True,
-                                      env=dict(PATH=os.environ['PATH'],FAIL=fail,JOBS='3',X6873_AUDIT=str(root)))
-                self.assertEqual(proc.returncode,17 if fail else 0,proc.stderr)
-                self.assertEqual((root/'trace').read_text().splitlines(),steps[:steps.index(fail)+1] if fail else steps)
+                jobs = 'bad' if fail == 'setup' else '3'
+                proc = subprocess.run(['bash',driver,root/'receipt','build' if private else 'ci-build'],cwd=root,capture_output=True,
+                                      env=dict(PATH=os.environ['PATH'],FAIL=fail,JOBS=jobs,X6873_AUDIT=str(root)))
+                self.assertEqual(proc.returncode,code,proc.stderr)
+                self.assertEqual((root/'trace').read_text().splitlines(),expected)
+                digest = hashlib.sha256((root/'receipt').read_bytes()).hexdigest()
+                self.assertEqual(proc.stdout, f'{digest}  {root}/receipt\n'.encode())
+                if fail in ('setup','term','soong'):
+                    self.assertEqual((root/'phase').read_text(), 'soong\n')
+                if fail == 'setup':
+                    self.assertEqual((root/'soong.log').read_text(),'error: soong-affinity-setup\n')
+                    self.assertNotIn(b'soong-affinity-setup',proc.stderr)
+                if 'soong' in expected:
+                    args = ['--make-mode','nothing'] if private else [
+                        '--make-mode',f'-j{min(2,len(parent))}','nothing','X6873_CI=1',f'X6873_AUDIT={root}']
+                    self.assertEqual(json.loads((root/'argv').read_text()),args)
+                    if not private:
+                        # Bash may append a localized signal diagnostic on SIGTERM.
+                        self.assertEqual((root/'soong.log').read_text().splitlines()[:2],
+                                         ['private stdout','private stderr'])
+                        self.assertNotIn(b'private',proc.stderr)
+                if not proc.returncode:
+                    self.assertEqual((root/'masks').read_text().splitlines(),[str(parent)]*2)
 
     def test_graph_rejects_deferred_errors_in_each_requested_target(self):
         from tools.ci.build import check_graph, PRODUCT

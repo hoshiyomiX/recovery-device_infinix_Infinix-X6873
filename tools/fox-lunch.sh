@@ -77,7 +77,7 @@ if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     mode=$2
     phase soong
     if [[ $mode == ci-build ]]; then
-        build/soong/soong_ui.bash --make-mode nothing "${opts[@]}" > "$X6873_AUDIT/soong.log" 2>&1 || exit $?
+        python3 -B device/infinix/Infinix-X6873/tools/ci/soong.py "$JOBS" "${opts[@]}" > "$X6873_AUDIT/soong.log" 2>&1 || exit $?
     else
         build/soong/soong_ui.bash --make-mode nothing >&2 || exit $?
     fi

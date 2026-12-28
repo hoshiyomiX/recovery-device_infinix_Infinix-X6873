@@ -59,7 +59,8 @@ def soong_errors(raw):
         lower = text.lower()
         if 'warning:' in lower and 'error:' not in lower:
             continue
-        kind = next((k for k in categories if k in lower),None)
+        kind = ('soong-affinity-setup' if entry == b'error: soong-affinity-setup'
+                else next((k for k in categories if k in lower),None))
         if not kind and 'error:' not in lower and '***' not in text:
             continue
         item = {'kind':kind.replace(' ','-') if kind else 'other'}

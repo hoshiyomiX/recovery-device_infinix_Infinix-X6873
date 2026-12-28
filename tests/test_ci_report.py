@@ -10,6 +10,15 @@ from tools.ci.report import public_report, main, load_audit
 
 
 class ReportTests(unittest.TestCase):
+    def test_soong_affinity_marker_is_exact(self):
+        failed = dict(self.run_info,compile='failure',inspect='skipped')
+        audit = {**self.audit,'phase':'soong','compile-time':{'code':125}}
+        for suffix, kind in [(b'', 'soong-affinity-setup'), (b' PRIVATE', 'other')]:
+            audit['soong_log'] = b'error: soong-affinity-setup'+suffix+b'\n'
+            report = public_report(audit,failed)
+            self.assertEqual((report['phase'],report['exit_code']), ('soong',125))
+            self.assertEqual(report['soong_errors'], [{'kind':kind}])
+
     def test_soong_diagnostics_are_bounded_and_private(self):
         failed = dict(self.run_info,compile='failure',inspect='skipped')
         with tempfile.TemporaryDirectory() as tmp:
