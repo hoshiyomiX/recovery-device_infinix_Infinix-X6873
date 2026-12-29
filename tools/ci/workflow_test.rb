@@ -38,7 +38,7 @@ end
 
 host = workflow('host')
 raise 'host events' unless host.fetch('on') == {'push'=>{'branches'=>%w[twrp-12.1 x6873/fox14-sp02]},
-  'pull_request'=>{'branches'=>['twrp-12.1']},'workflow_call'=>nil}
+  'pull_request'=>{'branches'=>%w[twrp-12.1 x6873/fox14-sp02]},'workflow_call'=>nil}
 raise 'host jobs' unless host['jobs'].keys == ['host']
 job = host.fetch('jobs').fetch('host')
 raise 'timeout' unless job['timeout-minutes'] == 10 && job['steps'].size == 4 && job['steps'].first.key?('uses')

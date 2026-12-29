@@ -4,7 +4,7 @@ name: X6873 Fox source checks
   push:
     branches: [twrp-12.1, x6873/fox14-sp02]
   pull_request:
-    branches: [twrp-12.1]
+    branches: [twrp-12.1, x6873/fox14-sp02]
   workflow_call:
 
 permissions:
