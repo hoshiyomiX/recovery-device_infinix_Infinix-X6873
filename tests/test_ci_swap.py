@@ -625,3 +625,94 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.record('swap-plan')['gap_bytes'],51)
         self.assertFalse((self.audit/'before-sync.json').exists())
         self.assertEqual(self.ops,['authorize'])
+
+    def failed_capacity(self, reason):
+        from tools.ci.report import load_audit, capacity_summary, public_report
+        (self.audit/'before-cleaner.json').write_text('{"cleaner_required":false}')
+        with self.assertRaises(SystemExit) as failure:
+            runner.check_capacity(self.root,'skipped')
+        self.assertFalse((self.audit/'swap-active.json').exists())
+        self.assertFalse((self.audit/'before-sync.json').exists())
+        audit = load_audit(self.audit)
+        audit['capacity-time'] = dict(code=failure.exception.code,seconds=1)
+        run = dict(sha='a'*40,run_id='42',attempt='1',prepare='success',cleaner='skipped',capacity='failure',
+                   sync='skipped',compile='skipped',inspect='skipped',swap_cleanup='failure')
+        report = public_report(audit,run)
+        self.assertEqual((report['first_failure'],report['reason'],report['exit_code']),('capacity',reason,1))
+        return report['resource_samples'], capacity_summary(audit,'capacity')
+
+    def test_existing_swap_verification_workspace_gap(self):
+        self.total = 12*G
+        self.memory(self.total)
+        self.table()
+        self.space = 110*G+4096
+        initial = self.storage(self.root)
+        self.space -= 8192
+        with patch.object(swap,'storage_samples',side_effect=[initial,self.storage(self.root)]):
+            samples, row = self.failed_capacity('BLOCKED-CAPACITY')
+        self.assertEqual(samples['swap-plan']['gap'],{})
+        self.assertEqual(samples['swap-failed']['gap'],{'free_bytes':4096})
+        self.assertIs(self.record('swap-failed')['ok'],False)
+        self.assertEqual((row['free_bytes'],row['gap_bytes']),(110*G-4096,4096))
+        self.assertEqual(self.ops,['authorize'])
+
+    def test_failed_rollback_preserves_effective_gaps(self):
+        def shrink():
+            (self.cg/'memory.swap.max').write_text(str(12*G-17))
+            (self.cg/'memory.max').write_text(str(12*G-31))
+            self.inodes = 1000005  # plan, state, handoff, file and directory: 1,000,000 left
+        self.after['swapon'] = shrink
+        self.fail_ops.add('swapoff')
+        samples,row = self.failed_capacity('BLOCKED-CAPACITY')
+        self.assertIn('swapoff',self.ops)
+        self.assertEqual(samples['swap-failed']['gap'],dict(effective_swap_bytes=17,ram_bytes=31,free_inodes=1))
+        self.assertEqual((row['swap_gap_bytes'],row['ram_gap_bytes'],row['inode_gap']),(17,31,1))
+        self.assertNotEqual(self.cli('cleanup'),0)
+
+    def test_separate_volume_verification_gap(self):
+        self.separate = True
+        real = Path.lstat
+        def inspect(path, **kwargs):
+            st = real(path, **kwargs)
+            if path == self.directory and 'chown' not in self.ops:
+                fields = list(st)
+                fields[stat.ST_UID] = 0
+                return os.stat_result(fields)
+            return st
+        def changed(root,*args):
+            work,other = self.storage(root)
+            if 'swapon' in self.ops:
+                other['free_bytes'] = G-41
+            return work,other
+        with patch.object(Path,'lstat',inspect), patch.object(swap,'storage_samples',side_effect=changed):
+            samples,row = self.failed_capacity('BLOCKED-CAPACITY')
+        self.assertEqual(samples['swap-failed']['gap'],{'separate_free_bytes':41})
+        self.assertEqual((row['separate_free_bytes'],row['separate_gap_bytes']),(G-41,41))
+        self.assertEqual(row['gap_bytes'],0)
+        self.assertFalse(self.directory.exists())
+
+    def test_unavailable_verification_measurement(self):
+        self.after['swapon'] = (self.proc/'meminfo').unlink
+        samples,row = self.failed_capacity('MISSING-EVIDENCE')
+        self.assertNotIn('swap-failed',samples)
+        self.assertIsNone(row['gap_bytes'])
+
+    def test_swapon_operation_failure_is_not_a_measured_gap(self):
+        self.fail_ops.add('swapon')
+        samples,_ = self.failed_capacity('SWAP-SETUP')
+        self.assertNotIn('swap-failed',samples)
+
+    def test_lost_swap_table_is_missing_evidence(self):
+        self.after['swapon'] = self.swaps.unlink
+        samples,row = self.failed_capacity('MISSING-EVIDENCE')
+        self.assertNotIn('swap-failed',samples)
+        self.assertIsNone(row['gap_bytes'])
+        self.assertNotIn('swapoff',self.ops)
+
+    def test_unwritable_failure_sample_cannot_certify_or_replay_plan(self):
+        self.after['swapon'] = lambda: setattr(self,'space',110*G-7)
+        (self.audit/'swap-failed.json').mkdir()
+        samples,row = self.failed_capacity('MISSING-EVIDENCE')
+        self.assertNotIn('swap-failed',samples)
+        self.assertIsNone(row['gap_bytes'])
+        self.assertIn('swapoff',self.ops)

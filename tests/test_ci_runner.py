@@ -365,3 +365,45 @@ class PilotTests(unittest.TestCase):
         report = public_report(audit, run)
         self.assertEqual(report['first_failure'], 'sync')
         self.assertNotIn('private', str(report))
+
+    def test_sync_failure_distinguishes_missing_and_blocked_measurement(self):
+        from tools.ci.report import load_audit
+        import shutil
+        path, bash = os.environ['PATH'], shutil.which('bash')
+        for sync, probe, expected in [(143,0,'SYNC'),(0,143,'MISSING-EVIDENCE'),(0,1,'BLOCKED-CAPACITY')]:
+            with self.subTest(sync=sync,probe=probe):
+                root = self.hosted_root()
+                audit = root/'audit'
+                (audit/'before-cleaner.json').write_text('{"cleaner_required":false}')
+                (root/'bin').mkdir()
+                fake = root/'bin/bash'
+                fake.write_text(f'#!{bash}\necho PRIVATE\nexit {sync}\n')
+                fake.chmod(0o700)
+                stub = root/'noble.sh'
+                stub.write_text('''grep() { [[ $* == "-qx VERSION_CODENAME=noble /etc/os-release" ]]; }
+cut() { echo 42; }
+python3() {
+    if [[ $2 == tools/ci/runner.py ]]; then
+        echo PRIVATE >&2
+        if [[ $PROBE == 1 ]]; then
+            echo '{"free_bytes":31138512895,"gap":{"free_bytes":1}}' > "$audit/after-sync.json"
+        fi
+        return "$PROBE"
+    fi
+    command python3 "$@"
+}
+''')
+                env = dict(os.environ,**self.dispatch(),PATH=path,USER='runner',BASH_ENV=str(stub),
+                           GITHUB_WORKSPACE=str(root),PROBE=str(probe))
+                result = subprocess.run([bash,'tools/ci/run.sh','sync'],env=env,capture_output=True,text=True,timeout=8)
+                self.assertEqual(result.returncode,sync or probe,result.stderr)
+                self.assertNotIn('PRIVATE',result.stdout+result.stderr)
+                run = dict(sha='a'*40,run_id='42',attempt='1',prepare='success',cleaner='skipped',capacity='success',
+                           sync='failure',compile='skipped',inspect='skipped',swap_cleanup='failure')
+                report = public_report(load_audit(audit),run)
+                self.assertEqual((report['first_failure'],report['reason'],report['exit_code']),('sync',expected,sync or probe))
+                if sync:
+                    self.assertEqual(result.stdout,'')
+                    self.assertFalse((audit/'jobs').exists())
+                else:
+                    self.assertEqual(json.loads(result.stdout)['gap_bytes'],1 if probe==1 else None)

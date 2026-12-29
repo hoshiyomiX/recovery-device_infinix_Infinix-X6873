@@ -312,3 +312,21 @@ class ReportTests(unittest.TestCase):
         self.audit['compile-time']['code'] = 143
         r = public_report(self.audit,run)
         self.assertEqual((r['reason'],r['exit_code']),('COMPILE',143))
+
+    def test_failure_only_evidence_never_certifies_activation(self):
+        from tools.ci.report import capacity_summary
+        failed = dict(self.audit['swap-active'],ok=False,free_bytes=(110<<30)-4096,
+                      gap={'PRIVATE':123},path='/PRIVATE',pid=93939)
+        audit = {**self.audit,'swap-failed':failed}
+        self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
+        del audit['swap-active'],audit['before-sync']
+        run = dict(self.run_info,capacity='failure',swap_cleanup='failure')
+        r = public_report(audit,run)
+        row = capacity_summary(audit,'capacity')
+        self.assertEqual(r['reason'],'BLOCKED-CAPACITY')
+        self.assertEqual(row['gap_bytes'],4096)
+        for key in ('PRIVATE','93939'):
+            self.assertNotIn(key,json.dumps([r,row]))
+        failed.update(free_bytes=True,gap={'free_bytes':4096})
+        self.assertEqual(public_report(audit,run)['reason'],'MISSING-EVIDENCE')
+        self.assertIsNone(capacity_summary(audit,'capacity')['gap_bytes'])

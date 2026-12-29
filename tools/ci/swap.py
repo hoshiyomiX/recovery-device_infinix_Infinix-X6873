@@ -26,6 +26,17 @@ PROC = Path('/proc')
 CGROUP = Path('/sys/fs/cgroup')
 
 
+class CapacityEvidenceError(ValueError):
+    """No verified activation measurement is available for a success claim."""
+
+
+def _measurement(probe, *args):
+    try:
+        return probe(*args)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise CapacityEvidenceError('missing capacity measurement') from error
+
+
 def _count(value):
     return type(value) is int and 0 <= value < 1<<63
 
@@ -287,8 +298,9 @@ def _check_mounts(root, state):
         raise ValueError('changed run identity')
     work, other = storage_samples(root, PROC)
     parent = other if state['placement'] == 'separate' else work
-    if (not work or not parent or _location(work) != state['work']
-            or _location(parent) != state['parent']):
+    if not work or not parent:
+        raise CapacityEvidenceError('missing storage measurement')
+    if _location(work) != state['work'] or _location(parent) != state['parent']:
         raise ValueError('changed storage')
     return work, other
 
@@ -331,7 +343,7 @@ def _allocate(root, state, before):
         for tool in ('mkdir', 'chown', 'rmdir'):
             _trusted('/usr/bin/'+tool)
     work, other = _check_mounts(root, state)
-    plan = runner.plan_capacity(work, other, runner.memory_sample(PROC, CGROUP))
+    plan = runner.plan_capacity(work, other, _measurement(runner.memory_sample, PROC, CGROUP))
     # Plan and state already exist; reserve the active record and both shared inodes.
     if (plan['placement'] != state['placement'] or plan['file_bytes'] != state['file_bytes']
             or work['free_inodes'] < 1000001+(0 if separate else 2) or str(path) in before):
@@ -370,7 +382,7 @@ def _allocate(root, state, before):
     _write(record, armed, replace=True)
     state['phase'] = 'armed'
     _check_file(root, state)
-    if _swaps() != before:
+    if _measurement(_swaps) != before:
         raise ValueError('changed active swaps')
     _sudo('/usr/sbin/swapon', '--', str(path))
 
@@ -382,15 +394,22 @@ def _verify(root, state, before):
         path = _check_file(root, state)
         expected[str(path)] = ('file', size-os.sysconf('SC_PAGE_SIZE'))
     work, other = _check_mounts(root, state)
-    memory = runner.memory_sample(PROC, CGROUP)
-    if _swaps() != expected or sum(n for _, n in expected.values()) != memory['swap_bytes']:
+    memory = _measurement(runner.memory_sample, PROC, CGROUP)
+    if _measurement(_swaps) != expected or sum(n for _, n in expected.values()) != memory['swap_bytes']:
         raise ValueError('unverified active swaps')
     sample = dict(memory, placement=state['placement'], file_bytes=size,
-                  free_bytes=work['free_bytes'], free_inodes=work['free_inodes'], cpu=len(os.sched_getaffinity(0)))
-    gate = runner.stage2b_budget(sample, 'before-sync')
-    if (not gate['ok'] or work['free_inodes'] < 1000001
-            or state['placement'] == 'separate' and other['free_bytes'] < G):
-        raise ValueError('insufficient active capacity')
+                  free_bytes=work['free_bytes'], free_inodes=work['free_inodes'],
+                  cpu=len(_measurement(os.sched_getaffinity, 0)))
+    if state['placement'] == 'separate':
+        sample['separate_free_bytes'] = other['free_bytes']
+    if runner.verification_gap(sample):
+        # Rollback can restore the original free space and swap total. Persist
+        # the failed checkpoint first, without creating any active receipt.
+        try:
+            _write(root/'audit/swap-failed.json', dict(sample, ok=False))
+        except OSError as error:
+            raise CapacityEvidenceError('missing failure receipt') from error
+        raise CapacityEvidenceError('insufficient active capacity')
     if size and (state['phase'] != 'armed' or _read(root/'audit/swap-state.json') != state):
         raise ValueError('changed swap ownership')
     return dict(sample, ok=True)
@@ -405,7 +424,7 @@ def activate(root: Path, plan: dict) -> dict:
 def _activate(root, plan, run):
     audit = root/'audit'
     work, other = storage_samples(root, PROC)
-    memory = runner.memory_sample(PROC, CGROUP)
+    memory = _measurement(runner.memory_sample, PROC, CGROUP)
     current = runner.plan_capacity(work, other, memory)
     placement = current['placement']
     # Count all durable audit records plus a shared private directory and file.
@@ -416,7 +435,7 @@ def _activate(root, plan, run):
                                        free_inodes=work.get('free_inodes'), page_bytes=os.sysconf('SC_PAGE_SIZE')))
     if current['placement'] == 'blocked' or plan and plan != current:
         raise ValueError('blocked or changed swap plan')
-    before = _swaps()
+    before = _measurement(_swaps)
     if sum(size for _, size in before.values()) != memory['swap_bytes']:
         raise ValueError('inconsistent initial swap total')
     state = dict(run=run, placement=placement, file_bytes=current['file_bytes'], phase='planned',

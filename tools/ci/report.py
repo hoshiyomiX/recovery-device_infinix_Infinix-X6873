@@ -7,9 +7,9 @@ import re
 import sys
 
 if __package__:
-    from .runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap
+    from .runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap, verification_gap
 else:
-    from runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap
+    from runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap, verification_gap
 
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect','swap_cleanup')
 CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
@@ -19,7 +19,7 @@ CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt'
 TEXT_FIELDS = ('phase','reason','checkpoint')
 GRAPH_TARGETS = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
 PHASES = ('source','preflight','patch','lunch','capacity','soong','host-tools','graph','mka','postcheck')
-SAMPLES = ('before-setup','before-cleaner','swap-plan','swap-active','before-sync','after-sync','before-soong','after-build')
+SAMPLES = ('before-setup','before-cleaner','swap-plan','swap-failed','swap-active','before-sync','after-sync','before-soong','after-build')
 MEASUREMENTS = ('ram_bytes','free_bytes','free_inodes','swap_bytes','available_bytes','swap_free_bytes','effective_swap_bytes')
 LIMITS = ('memory_max_bytes','swap_max_bytes')
 OPTIONAL = ('memory_current_bytes','swap_current_bytes','ram_headroom_bytes','swap_headroom_bytes')
@@ -64,6 +64,8 @@ def valid_gate(sample: object, name: str) -> bool:
 
 def valid_swap(audit):
     plan, active = audit.get('swap-plan'), audit.get('swap-active')
+    if 'swap-failed' in audit:
+        return False
     if not (measured(plan,plan=True) and measured(active) and active.get('ok') is True
             and all(number(plan.get(k)) is not None for k in PLAN)
             and plan.get('cleanup_required') is False and plan['gap_bytes']==0 and not preallocation_gap(plan)
@@ -85,12 +87,18 @@ def public_sample(name,sample):
     clean = {k:number(sample.get(k)) for k in MEASUREMENTS+('cpu',)+LIMITS+OPTIONAL}
     gap = sample.get('gap',{})
     clean['gap'] = {k:number(gap[k]) for k in MEASUREMENTS+LIMITS if isinstance(gap,dict) and number(gap.get(k))}
-    if name in ('swap-plan','swap-active','before-cleaner'):
+    if name in ('swap-plan','swap-active','swap-failed','before-cleaner'):
         placement = sample.get('placement')
         clean['placement'] = placement if placement in PLACEMENTS+('blocked',) else None
-        clean.update({k:number(sample.get(k)) for k in PLAN if k in sample})
+        fields = ('file_bytes',) if name=='swap-failed' else PLAN
+        clean.update({k:number(sample.get(k)) for k in fields if k in sample})
     if name=='swap-plan':
         clean['gap'] = preallocation_gap(clean) if all(clean.get(k) is not None for k in PLAN) else {}
+    if name=='swap-failed':
+        clean['separate_free_bytes'] = number(sample.get('separate_free_bytes'))
+        valid = (sample.get('ok') is False and measured(sample) and clean['placement'] in PLACEMENTS
+                 and (clean['placement']!='separate' or clean['separate_free_bytes'] is not None))
+        clean['gap'] = verification_gap(clean) if valid else {}
     return clean
 
 
@@ -100,12 +108,22 @@ def capacity_summary(audit,checkpoint):
     name = 'before-sync' if checkpoint=='capacity' else 'after-sync'
     sample = public_sample(name,audit.get(name,{}))
     if checkpoint=='capacity' and name not in audit:
-        sample = active if 'swap-active' in audit else plan
+        if 'swap-failed' in audit:
+            sample = public_sample('swap-failed',audit['swap-failed'])
+        elif 'swap-active' in audit:
+            sample = active
+        elif audit.get('reason')!='MISSING-EVIDENCE':
+            sample = plan
     row = {key:sample[key] for key in MEASUREMENTS+LIMITS+OPTIONAL+('cpu',)}
     gap = sample['gap'].get('free_bytes',sample.get('gap_bytes',0))
+    separate = sample.get('separate_free_bytes')
     return dict(row,checkpoint=checkpoint,placement=active['placement'] or plan['placement'],
                 file_bytes=active.get('file_bytes',plan.get('file_bytes')),
                 gap_bytes=gap if sample['free_bytes'] is not None else None,
+                separate_free_bytes=separate,
+                separate_gap_bytes=sample['gap'].get('separate_free_bytes',0) if separate is not None else None,
+                inode_gap=sample['gap'].get('free_inodes',0) if sample['free_inodes'] is not None else None,
+                ram_gap_bytes=sample['gap'].get('ram_bytes',0) if sample['ram_bytes'] is not None else None,
                 swap_gap_bytes=max(0,swap.TARGET-sample['effective_swap_bytes'])
                 if sample['effective_swap_bytes'] is not None else None)
 
@@ -203,11 +221,16 @@ def public_report(audit, run):
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())
                 if stage=='prepare' and audit.get('reason') in ('BLOCKED-STOCK-INPUT','MISSING-DEPENDENCY'):
                     reason = audit['reason']
+                if stage=='sync' and audit.get('reason')=='AFTER-SYNC':
+                    reason = 'MISSING-EVIDENCE'
                 if stage=='capacity' or (stage=='compile' and phase=='capacity'):
                     reason = 'SWAP-SETUP' if stage=='capacity' and audit.get('reason')=='SWAP-SETUP' else 'MISSING-EVIDENCE'
                 if stage=='capacity':
                     plan = report['resource_samples'].get('swap-plan',{})
-                    if plan.get('placement')=='blocked':
+                    if 'swap-failed' in audit:
+                        failed = report['resource_samples'].get('swap-failed',{})
+                        reason = 'BLOCKED-CAPACITY' if failed.get('gap') else 'MISSING-EVIDENCE'
+                    elif plan.get('placement')=='blocked':
                         reason = 'BLOCKED-CAPACITY' if plan['gap'] else 'MISSING-EVIDENCE'
                 if report['resource_samples'].get(GATES.get(stage),{}).get('gap'):
                     reason = 'BLOCKED-CAPACITY'

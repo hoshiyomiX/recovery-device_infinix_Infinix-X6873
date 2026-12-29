@@ -46,7 +46,10 @@ if [[ $1 == capacity || $1 == sync ]]; then
     else
         checkpoint=after-sync
         "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA" > "$log" 2>&1
-        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" 2>> "$log" || rc=$?
+        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" 2>> "$log" || {
+            rc=$?
+            echo AFTER-SYNC > "$audit/reason" || :
+        }
     fi
     python3 -B tools/ci/report.py --summary "$audit" "$checkpoint" 2>> "$log" || {
         if ((rc == 0)); then rc=1; fi

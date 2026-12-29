@@ -137,6 +137,16 @@ def stage2b_budget(sample, checkpoint):
                                   effective_swap_bytes=swap.TARGET))
 
 
+def verification_gap(sample):
+    gap = stage2b_budget(sample,'before-sync')['gap']
+    # Verification precedes publication of the active receipt by one inode.
+    if sample['free_inodes'] < 1000001:
+        gap['free_inodes'] = 1000001-sample['free_inodes']
+    if sample['placement']=='separate' and sample['separate_free_bytes'] < swap.G:
+        gap['separate_free_bytes'] = swap.G-sample['separate_free_bytes']
+    return gap
+
+
 def _evaluate(sample, limits):
     missing = [key for key, value in limits.items() if sample[key] < value]
     return dict(ok=not missing, reason=missing, required_bytes=limits['free_bytes'],
@@ -262,7 +272,8 @@ def check_capacity(root: Path, outcome: str) -> None:
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, RuntimeError, SystemExit) as error:
         code = error.returncode if isinstance(error,subprocess.CalledProcessError) else 1
         try:
-            (root/'audit/reason').write_text('SWAP-SETUP\n')
+            reason = 'MISSING-EVIDENCE' if isinstance(error,swap.CapacityEvidenceError) else 'SWAP-SETUP'
+            (root/'audit/reason').write_text(reason+'\n')
         finally:
             raise SystemExit(code if code>0 else 128-code) from None
     record(root,'build','before-sync',measure(root))
