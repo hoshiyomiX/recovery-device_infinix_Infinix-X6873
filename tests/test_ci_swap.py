@@ -1,12 +1,14 @@
+import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tools.ci import swap
+from tools.ci import runner, swap
 
 
 G = 1 << 30
@@ -174,3 +176,372 @@ class StorageTests(unittest.TestCase):
         self.info.write_text(self.root_row+self.mnt_row)
         self.work.chmod(0o755)
         self.assertEqual(swap.choose_storage(*self.probe(), F)['placement'], 'blocked')
+
+
+class LifecycleTests(unittest.TestCase):
+    # Use only a tiny real allocation. No command (including authorize) runs.
+    total = 12*G-128*1024
+    size = 132*1024
+    header = 'Filename\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+
+    def setUp(self):
+        self.enterContext(patch('subprocess.run', side_effect=self.command))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, dict(RUNNER_KIND='github-hosted', RUNNER_ARCH='X64',
+            RUNNER_OS='Linux', GITHUB_ACTIONS='true', GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='1',
+            GITHUB_SHA='a'*40, RUNNER_TEMP=str(self.tmp))))
+        self.root = self.tmp/'fox14-42-1'
+        self.audit = self.root/'audit'
+        self.root.mkdir(mode=0o700)
+        self.audit.mkdir(mode=0o700)
+        self.mnt = self.tmp/'mnt'
+        self.mnt.mkdir()
+        self.proc = self.tmp/'proc'
+        (self.proc/'self').mkdir(parents=True)
+        (self.proc/'self/cgroup').write_text('0::/\n')
+        self.cg = self.tmp/'cg'
+        self.cg.mkdir()
+        self.swaps = self.proc/'swaps'
+        self.table()
+        self.memory(self.total)
+        self.space = 115*G
+        self.inodes = 2000000
+        self.mount_id = 33
+        self.separate = False
+        self.ops = []
+        self.fail_ops = set()
+        self.after = {}
+        self.enterContext(patch.object(swap, 'PROC', self.proc, create=True))
+        self.enterContext(patch.object(swap, 'CGROUP', self.cg, create=True))
+        self.enterContext(patch.object(swap, 'MNT', self.mnt))
+        self.enterContext(patch.object(swap, 'storage_samples', side_effect=self.storage))
+        self.enterContext(patch('os.sysconf', return_value=4096))
+        self.enterContext(patch.object(swap, '_trusted', create=True, side_effect=lambda path: str(path)))
+        self.mounts()
+
+    def mounts(self):
+        (self.proc/'self/mountinfo').write_text(
+            f'{self.mount_id} 1 8:1 / / rw - ext4 /dev/root rw\n55 33 8:17 / {self.mnt} rw - xfs /dev/sdb1 rw\n')
+
+    def memory(self, total):
+        (self.proc/'meminfo').write_text(f'MemTotal: {16*G//1024} kB\nMemAvailable: 500 kB\n'
+                                         f'SwapTotal: {total//1024} kB\nSwapFree: 200 kB\n')
+
+    def table(self, active=False, original=True):
+        old = f'/dev/sda2 partition {self.total//1024} {int(active)} {-3 if active else -2}\n'
+        new = f'{self.file} file 128 0 -2\n' if active else ''
+        self.swaps.write_text(self.header+(old if original else '')+new)
+
+    @property
+    def directory(self):
+        return (self.mnt if self.separate else self.root)/'.fox14-swap-42-1'
+
+    @property
+    def file(self):
+        return self.directory/'swapfile'
+
+    def storage(self, root, *args):
+        self.assertEqual(root, self.root)
+        used = len(list(self.audit.iterdir()))
+        if not self.separate:
+            used += int(self.directory.exists())+int(self.file.exists())
+        work = dict(device=root.stat().st_dev, inode=root.stat().st_ino, mount_id=self.mount_id,
+                    free_bytes=self.space, free_inodes=self.inodes-used)
+        if not self.separate:
+            return work, None
+        # Simulate the workspace on a different disk from the real temporary file.
+        return dict(work, device=work['device']+1), dict(
+            work, inode=self.mnt.stat().st_ino, mount_id=55,
+            free_bytes=self.size+G-int(self.file.exists())*self.size)
+
+    def plan(self):
+        return runner.plan_capacity(*self.storage(self.root), runner.memory_sample(self.proc, self.cg), 4096)
+
+    def command(self, argv, *, check, **kwargs):
+        self.assertTrue(check)
+        if argv[-1] == 'authorize':
+            self.assertEqual(Path(argv[1]).resolve(), Path('tools/ci/run.sh').resolve())
+            op = 'authorize'
+        else:
+            self.assertEqual(argv[:2], ['/usr/bin/sudo', '-n'])
+            op = Path(argv[2]).name
+            if op in ('mkdir', 'chown', 'rmdir'):
+                self.assertTrue(self.separate)
+                self.assertEqual(argv[2], '/usr/bin/'+op)
+                self.assertEqual(argv[-2:], ['--', str(self.directory)])
+                if op == 'mkdir':
+                    self.assertEqual(argv[3:-2], ['-m', '0700'])
+                    self.directory.mkdir(mode=0o700)
+                elif op == 'chown':
+                    self.assertEqual(argv[3:-2], ['--no-dereference', '--from=0', str(os.getuid())])
+                else:
+                    self.directory.rmdir()
+            else:
+                self.assertIn(op, ('mkswap','swapon','swapoff'))
+                self.assertEqual(argv[2:], ['/usr/sbin/'+op, '--', str(self.file)])
+                self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o700)
+                st = self.file.stat()
+                self.assertEqual((stat.S_IMODE(st.st_mode), st.st_size), (0o600, self.size))
+                self.assertGreaterEqual(st.st_blocks*512, self.size)
+        self.ops.append(op)
+        if op in ('mkswap','swapon','swapoff'):
+            state = self.record('swap-state')
+            self.assertEqual((state.get('device'), state.get('inode')), (st.st_dev, st.st_ino))
+        if op in self.fail_ops:
+            raise subprocess.CalledProcessError(1, argv)
+        if op in ('swapon','swapoff'):
+            self.table(active=op=='swapon')
+            self.memory(12*G if op=='swapon' else self.total)
+        if op in self.after:
+            self.after[op]()
+        return subprocess.CompletedProcess(argv, 0)
+
+    def record(self, name):
+        path = self.audit/(name+'.json')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        return json.loads(path.read_bytes())
+
+    def cli(self, action='activate'):
+        return swap.main([action, str(self.root)])
+
+    def test_activation_scope(self):
+        self.total = 12*G
+        self.memory(self.total)
+        self.table()
+        self.assertEqual(self.cli(), 0)
+        self.assertEqual(self.record('swap-plan')['file_bytes'], 0)
+        self.assertEqual(self.record('swap-active')['placement'], 'existing')
+        self.assertEqual(self.cli('cleanup'), 0)
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.ops, ['authorize', 'authorize'])
+
+    def test_unauthorized_or_wrong_runner(self):
+        self.fail_ops.add('authorize')
+        self.assertNotEqual(self.cli(), 0)
+        self.fail_ops.clear()
+        for key, value in [('RUNNER_KIND','self-hosted'), ('GITHUB_RUN_ID','43'), ('GITHUB_RUN_ATTEMPT','2')]:
+            with self.subTest(key=key), patch.dict(os.environ, {key:value}):
+                self.assertNotEqual(self.cli(), 0)
+        with patch('os.getuid', return_value=os.getuid()+1):
+            self.assertNotEqual(self.cli(), 0)
+        self.assertFalse(list(self.audit.iterdir()))
+        self.assertNotIn('mkswap', self.ops)
+
+    def test_preexisting_path(self):
+        foreign = self.tmp/'foreign'
+        foreign.mkdir()
+        (foreign/'swapfile').write_text('keep')
+        self.directory.symlink_to(foreign)
+        self.assertNotEqual(self.cli(), 0)
+        self.assertEqual((foreign/'swapfile').read_text(), 'keep')
+        self.assertTrue(self.directory.is_symlink())
+        self.assertNotIn('mkswap', self.ops)
+
+    def test_missing_swapoff_prevents_creation(self):
+        def tool(path):
+            if Path(path).name == 'swapoff':
+                raise FileNotFoundError()
+            return str(path)
+        with patch.object(swap,'_trusted',side_effect=tool,create=True):
+            self.assertNotEqual(self.cli(), 0)
+        self.assertFalse(self.directory.exists())
+        self.assertNotIn('mkswap', self.ops)
+
+    def test_new_gap_blocks_advisory_plan(self):
+        old = self.plan()
+        self.space = 110*G+self.size-1
+        with self.assertRaises(ValueError):
+            swap.activate(self.root, old)
+        self.assertEqual(self.record('swap-plan')['gap_bytes'], 1)
+        self.assertFalse(self.directory.exists())
+
+    def test_mount_changed_before_creation(self):
+        initial = self.storage(self.root)
+        self.mount_id += 1
+        self.mounts()
+        with patch.object(swap, 'storage_samples', side_effect=[initial, self.storage(self.root)]):
+            self.assertNotEqual(self.cli(), 0)
+        self.assertFalse(self.directory.exists())
+
+    def test_shared_inodes_one_short(self):
+        # plan, state, active, private directory and swap file consume five inodes.
+        self.inodes = 1000004
+        with patch.object(os, 'posix_fallocate', create=True) as allocate:
+            self.assertNotEqual(self.cli(), 0)
+        self.assertEqual(self.record('swap-plan')['placement'], 'blocked')
+        allocate.assert_not_called()
+        self.assertFalse(self.directory.exists())
+
+    def test_shared_inodes_exactly_enough(self):
+        self.inodes = 1000005
+        active = swap.activate(self.root, self.plan())
+        self.assertEqual(self.record('swap-active'), active)
+        self.assertEqual(active['effective_swap_bytes'], 12*G)
+        self.assertEqual(self.storage(self.root)[0]['free_inodes'], 1000000)
+        self.assertEqual(self.ops, ['authorize','mkswap','swapon'])
+        swap.cleanup(self.root)
+        swap.cleanup(self.root)
+        self.assertEqual(self.ops.count('swapoff'), 1)
+        self.assertFalse(self.directory.exists())
+        self.assertIn('/dev/sda2', self.swaps.read_text())
+
+    def test_root_owned_parent(self):
+        self.separate = True
+        real = Path.lstat
+
+        def inspect(path, **kwargs):
+            st = real(path, **kwargs)
+            if path == self.directory and 'chown' not in self.ops:
+                fields = list(st)
+                fields[stat.ST_UID] = 0
+                return os.stat_result(fields)
+            return st
+
+        with patch.object(Path, 'lstat', inspect):
+            self.assertEqual(self.cli(), 0)
+            self.assertEqual(self.record('swap-active')['placement'], 'separate')
+            self.assertEqual(self.cli('cleanup'), 0)
+        self.assertEqual(self.ops, ['authorize','mkdir','chown','mkswap','swapon','authorize','swapoff','rmdir'])
+        self.assertFalse(self.directory.exists())
+
+    def test_verify_active_swap(self):
+        self.after['swapon'] = lambda: self.table(active=True, original=False)
+        self.assertNotEqual(self.cli(), 0)
+        self.assertIn('swapoff', self.ops)
+        self.assertFalse(self.directory.exists())
+
+    def test_missing_active_file(self):
+        self.after['swapon'] = self.table
+        self.assertNotEqual(self.cli(), 0)
+        self.assertNotIn('swapoff', self.ops)
+
+    def test_effective_limit_dropped(self):
+        self.after['swapon'] = lambda: (self.cg/'memory.swap.max').write_text(str(12*G-1))
+        self.assertNotEqual(self.cli(), 0)
+        self.assertIn('swapoff', self.ops)
+        self.assertFalse(self.directory.exists())
+
+    def test_space_dropped(self):
+        self.after['swapon'] = lambda: setattr(self, 'space', 110*G-1)
+        self.assertNotEqual(self.cli(), 0)
+        self.assertIn('swapoff', self.ops)
+        self.assertFalse(self.directory.exists())
+
+    def test_preallocation_failure(self):
+        with patch.object(os, 'posix_fallocate', side_effect=OSError(), create=True):
+            self.assertNotEqual(self.cli(), 0)
+        self.assertNotIn('mkswap', self.ops)
+        self.assertFalse(self.directory.exists())
+
+    def test_partial_activation_cleanup(self):
+        for op in ('mkswap', 'swapon'):
+            with self.subTest(op=op):
+                self.fail_ops = {op}
+                self.assertNotEqual(self.cli(), 0)
+                self.assertIn(op, self.ops)
+                self.assertFalse(self.directory.exists())
+                self.assertEqual(self.cli('cleanup'), 0)
+                self.assertNotIn('swapoff', self.ops)
+                self.root.rename(self.tmp/op)
+                self.root.mkdir(mode=0o700)
+                self.audit.mkdir(mode=0o700)
+
+    def test_cleanup_preserves_original_failure(self):
+        def interrupted():
+            raise subprocess.CalledProcessError(143, ['swapon'])
+        self.after['swapon'] = interrupted
+        self.fail_ops = {'swapoff'}
+        self.assertEqual(self.cli(), 143)
+        self.assertIn('swapoff', self.ops)
+        self.assertTrue(self.file.exists())
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertTrue(self.file.exists())
+        self.fail_ops.clear()
+        self.assertEqual(self.cli('cleanup'), 0)
+        self.assertFalse(self.directory.exists())
+
+    def test_still_active_or_unknown_never_unlinked(self):
+        self.assertEqual(self.cli(), 0)
+        self.after['swapoff'] = lambda: self.table(active=True)
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertTrue(self.file.exists())
+        self.swaps.write_text('malformed\n')
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertTrue(self.file.exists())
+
+    def test_cleanup_requires_original_run_mount_and_file(self):
+        self.assertEqual(self.cli(), 0)
+        with patch.dict(os.environ, {'GITHUB_SHA':'b'*40}):
+            self.assertNotEqual(self.cli('cleanup'), 0)
+        self.mount_id += 1
+        self.mounts()
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.mount_id -= 1
+        self.mounts()
+        self.file.rename(self.tmp/'original')
+        self.file.write_text('foreign')
+        self.file.chmod(0o600)
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertEqual(self.file.read_text(), 'foreign')
+        self.assertNotIn('swapoff', self.ops)
+
+    def test_incomplete_ownership_never_authorizes_swapoff(self):
+        self.assertEqual(self.cli(), 0)
+        state = self.record('swap-state')
+        del state['inode']
+        (self.audit/'swap-state.json').write_text(json.dumps(state))
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertNotIn('swapoff', self.ops)
+        self.assertTrue(self.file.exists())
+
+    def test_contradictory_cleanup_state(self):
+        self.assertEqual(self.cli(), 0)
+        state = self.record('swap-state')
+        for phase in ('cleaned', 'planned'):
+            with self.subTest(phase=phase):
+                (self.audit/'swap-state.json').write_text(json.dumps(dict(state, phase=phase)))
+                self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertNotIn('swapoff', self.ops)
+        self.assertTrue(self.file.exists())
+
+    def test_nested_mount_after_format(self):
+        def remount():
+            with (self.proc/'self/mountinfo').open('a') as stream:
+                stream.write(f'67 33 8:1 /source {self.file} rw - ext4 /dev/root rw\n')
+        self.after['mkswap'] = remount
+        self.assertNotEqual(self.cli(), 0)
+        self.assertNotIn('swapon', self.ops)
+        self.assertTrue(self.file.exists())
+        self.assertNotEqual(self.cli('cleanup'), 0)
+
+    def test_foreign_replacement_after_swapoff(self):
+        def replace():
+            self.file.rename(self.tmp/'original')
+            self.file.symlink_to(self.tmp/'original')
+        self.assertEqual(self.cli(), 0)
+        self.after['swapoff'] = replace
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertTrue(self.file.is_symlink())
+
+    def test_budget_lost_after_directory_creation(self):
+        def changing(root, *args):
+            if self.directory.exists():
+                self.inodes = 1000004
+            return self.storage(root)
+        with (patch.object(swap, 'storage_samples', side_effect=changing),
+              patch.object(os, 'posix_fallocate', side_effect=OSError()) as allocate):
+            self.assertNotEqual(self.cli(), 0)
+        allocate.assert_not_called()
+        self.assertFalse(self.directory.exists())
+
+    def test_refuse_second_activation(self):
+        self.assertEqual(self.cli(), 0)
+        original = self.record('swap-state')
+        self.assertNotEqual(self.cli(), 0)
+        self.assertEqual(self.record('swap-state'), original)
+        self.assertEqual(self.ops.count('swapon'), 1)
+        self.assertEqual(self.cli('cleanup'), 0)
+
+    def test_cleanup_without_setup(self):
+        self.assertEqual(self.cli('cleanup'), 0)
+        self.assertEqual(self.ops, ['authorize'])

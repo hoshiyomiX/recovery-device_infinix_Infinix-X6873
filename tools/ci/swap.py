@@ -1,9 +1,20 @@
-"""Read-only Linux storage probes and Stage 2B swap placement."""
+"""Stage 2B storage probes and hosted-runner supplemental swap lifecycle."""
+import argparse
+import fcntl
+import json
 import os
 import re
 import stat
+import subprocess
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+if __package__:
+    from . import runner
+else:
+    import runner
 
 
 G = 1 << 30
@@ -11,6 +22,8 @@ TARGET = 12*G
 BEFORE_SYNC = 110*G
 MNT = Path('/mnt')
 SYS_BLOCK = Path('/sys/dev/block')
+PROC = Path('/proc')
+CGROUP = Path('/sys/fs/cgroup')
 
 
 def _count(value):
@@ -166,3 +179,325 @@ def choose_storage(work: dict, candidate: dict | None, file_bytes: int) -> dict:
     gap = max(0, required-work['free_bytes']) if valid else 0
     return dict(placement='blocked' if gap or not valid else placement,
                 file_bytes=file_bytes, required_workspace_bytes=required, gap_bytes=gap)
+
+
+def _trusted(path):
+    path = Path(path)
+    for entry in (path, *path.parents):
+        st = entry.lstat()
+        kind = stat.S_ISREG if entry == path else stat.S_ISDIR
+        if st.st_uid != 0 or st.st_mode & 0o022 or not kind(st.st_mode):
+            raise ValueError('untrusted system tool')
+    if not os.access(path, os.X_OK):
+        raise ValueError('missing system tool')
+    return str(path)
+
+
+def _run(*argv):
+    subprocess.run(list(argv), check=True, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _sudo(tool, *args):
+    _run(_trusted('/usr/bin/sudo'), '-n', _trusted(tool), *args)
+
+
+def _private(path, uid, directory=True):
+    st = path.lstat()
+    kind, mode = (stat.S_ISDIR, 0o700) if directory else (stat.S_ISREG, 0o600)
+    if (not kind(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != mode
+            or not directory and st.st_nlink != 1):
+        raise ValueError('unsafe private path')
+    return st
+
+
+def _run_identity(root):
+    runner.validate_runner(root)
+    uid = os.getuid()
+    work = _private(root, uid)
+    audit = _private(root/'audit', uid)
+    if audit.st_dev != work.st_dev or re.search(r'[\s\\]', str(root)):
+        raise ValueError('unsafe work directory')
+    return dict(run_id=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                sha=os.environ['GITHUB_SHA'], uid=uid, work_inode=work.st_ino, audit_inode=audit.st_ino)
+
+
+@contextmanager
+def _authorized(root):
+    _run(_trusted('/usr/bin/bash'), str(Path(__file__).resolve().with_name('run.sh')), 'authorize')
+    run = _run_identity(root)
+    fd = os.open(root/'audit', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield run
+    finally:
+        os.close(fd)
+
+
+def _write(path, record, *, replace=False):
+    # Publish complete 0600 records only. An existing plan fences out a second activation.
+    fd, temp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(fd)
+        if replace:
+            _private(path, os.getuid(), False)
+        elif os.path.lexists(path):
+            raise FileExistsError('existing swap record')
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _read(path):
+    st = _private(path, os.getuid(), False)
+    if st.st_size > 16384:
+        raise ValueError('oversized swap record')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'r') as stream:
+        record = json.load(stream)
+    if not isinstance(record, dict):
+        raise ValueError('invalid swap record')
+    return record
+
+
+def _swaps():
+    # Used and kernel-assigned priorities can change while the same swap stays active.
+    rows = (PROC/'swaps').read_text().splitlines()
+    if not rows or rows[0].split() != ['Filename','Type','Size','Used','Priority']:
+        raise ValueError('invalid swap table')
+    active = {}
+    for row in rows[1:]:
+        name, kind, size, used, priority = row.split()
+        if (not name.startswith('/') or name in active or kind not in ('file', 'partition')
+                or not size.isdecimal() or not used.isdecimal() or not 0 <= int(used) <= int(size)
+                or not int(size) or not re.fullmatch(r'-?[0-9]+', priority)):
+            raise ValueError('invalid active swap')
+        active[name] = (kind, int(size)*1024)
+    return active
+
+
+def _location(sample):
+    return {key:sample[key] for key in ('device','inode','mount_id')}
+
+
+def _check_mounts(root, state):
+    if _run_identity(root) != state['run']:
+        raise ValueError('changed run identity')
+    work, other = storage_samples(root, PROC)
+    parent = other if state['placement'] == 'separate' else work
+    if (not work or not parent or _location(work) != state['work']
+            or _location(parent) != state['parent']):
+        raise ValueError('changed storage')
+    return work, other
+
+
+def _path(root, state):
+    placement = state['placement']
+    if placement not in ('workspace', 'separate'):
+        raise ValueError('invalid swap placement')
+    parent = MNT if placement == 'separate' else root
+    run = state['run']
+    return parent/f".fox14-swap-{run['run_id']}-{run['attempt']}"/'swapfile'
+
+
+def _check_file(root, state, *, root_owned=False):
+    _check_mounts(root, state)
+    path = _path(root, state)
+    # A child bind mount could retain the same st_dev and even the same inode.
+    mounts = _mounts(PROC/'self/mountinfo')
+    if any(_mount(p, mounts).mount_id != state['parent']['mount_id'] for p in (path.parent, path)):
+        raise ValueError('nested mount')
+    directory = _private(path.parent, 0 if root_owned else os.getuid())
+    if directory.st_dev != state['parent']['device'] or directory.st_ino != state['directory_inode']:
+        raise ValueError('changed private directory')
+    if state['phase'] in ('file', 'armed'):
+        st = _private(path, os.getuid(), False)
+        if (not _count(state.get('inode')) or not _count(state.get('device'))
+                or st.st_dev != directory.st_dev or st.st_dev != state['device'] or st.st_ino != state['inode']
+                or state['phase'] == 'armed' and (st.st_size != state['file_bytes'] or st.st_blocks*512 < st.st_size)):
+            raise ValueError('changed or sparse swap file')
+    return path
+
+
+def _allocate(root, state, before):
+    path = _path(root, state)
+    separate = state['placement'] == 'separate'
+    record = root/'audit/swap-state.json'
+    for tool in ('/usr/bin/sudo', '/usr/sbin/mkswap', '/usr/sbin/swapon', '/usr/sbin/swapoff'):
+        _trusted(tool)
+    if separate:
+        for tool in ('mkdir', 'chown', 'rmdir'):
+            _trusted('/usr/bin/'+tool)
+    work, other = _check_mounts(root, state)
+    plan = runner.plan_capacity(work, other, runner.memory_sample(PROC, CGROUP))
+    # Plan and state already exist; reserve the active record and both shared inodes.
+    if (plan['placement'] != state['placement'] or plan['file_bytes'] != state['file_bytes']
+            or work['free_inodes'] < 1000001+(0 if separate else 2) or str(path) in before):
+        raise ValueError('changed swap plan')
+    if separate:
+        _sudo('/usr/bin/mkdir', '-m', '0700', '--', str(path.parent))
+    else:
+        path.parent.mkdir(mode=0o700)
+    state.update(directory_inode=_private(path.parent, 0 if separate else os.getuid()).st_ino,
+                 phase='root' if separate else 'directory')
+    _write(record, state, replace=True)
+    if separate:
+        _check_file(root, state, root_owned=True)
+        _sudo('/usr/bin/chown', '--no-dereference', '--from=0', str(os.getuid()), '--', str(path.parent))
+        state['phase'] = 'directory'
+        _write(record, state, replace=True)
+    _check_file(root, state)
+    work, other = _check_mounts(root, state)
+    if (work['free_inodes'] < 1000001+(0 if separate else 1)
+            or work['free_bytes'] < plan['required_workspace_bytes']
+            or separate and (other['free_inodes'] < 1 or other['free_bytes'] < G+state['file_bytes'])):
+        raise ValueError('insufficient space for file')
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    try:
+        st = os.fstat(fd)
+        state.update(phase='file', device=st.st_dev, inode=st.st_ino)
+        _write(record, state, replace=True)
+        _check_file(root, state)
+        os.posix_fallocate(fd, 0, state['file_bytes'])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    state['phase'] = 'armed'
+    _check_file(root, state)
+    _sudo('/usr/sbin/mkswap', '--', str(path))
+    _write(record, state, replace=True)
+    _check_file(root, state)
+    if _swaps() != before:
+        raise ValueError('changed active swaps')
+    _sudo('/usr/sbin/swapon', '--', str(path))
+
+
+def _verify(root, state, before):
+    expected = before.copy()
+    size = state['file_bytes']
+    if size:
+        path = _check_file(root, state)
+        expected[str(path)] = ('file', size-os.sysconf('SC_PAGE_SIZE'))
+    work, other = _check_mounts(root, state)
+    memory = runner.memory_sample(PROC, CGROUP)
+    if _swaps() != expected or sum(n for _, n in expected.values()) != memory['swap_bytes']:
+        raise ValueError('unverified active swaps')
+    sample = dict(memory, placement=state['placement'], file_bytes=size,
+                  free_bytes=work['free_bytes'], free_inodes=work['free_inodes'], cpu=len(os.sched_getaffinity(0)))
+    gate = runner.stage2b_budget(sample, 'before-sync')
+    if (not gate['ok'] or work['free_inodes'] < 1000001
+            or state['placement'] == 'separate' and other['free_bytes'] < G):
+        raise ValueError('insufficient active capacity')
+    return dict(sample, ok=True)
+
+
+def activate(root: Path, plan: dict) -> dict:
+    """Re-plan locally. The caller may supply runner.plan_capacity as a stale-plan guard."""
+    with _authorized(root) as run:
+        return _activate(root, plan, run)
+
+
+def _activate(root, plan, run):
+    audit = root/'audit'
+    work, other = storage_samples(root, PROC)
+    memory = runner.memory_sample(PROC, CGROUP)
+    current = runner.plan_capacity(work, other, memory)
+    placement = current['placement']
+    # Count all durable audit records plus a shared private directory and file.
+    reserve = {'existing':2, 'separate':3, 'workspace':5}.get(placement, 0)
+    if reserve and work['free_inodes'] < 1000000+reserve:
+        current.update(placement='blocked', cleanup_required=False)
+    _write(audit/'swap-plan.json', dict(current, **memory, free_bytes=work.get('free_bytes'),
+                                       free_inodes=work.get('free_inodes'), page_bytes=os.sysconf('SC_PAGE_SIZE')))
+    if current['placement'] == 'blocked' or plan and plan != current:
+        raise ValueError('blocked or changed swap plan')
+    before = _swaps()
+    if sum(size for _, size in before.values()) != memory['swap_bytes']:
+        raise ValueError('inconsistent initial swap total')
+    state = dict(run=run, placement=placement, file_bytes=current['file_bytes'], phase='planned',
+                 work=_location(work), parent=_location(other if placement == 'separate' else work))
+    if placement != 'existing':
+        _write(audit/'swap-state.json', state)
+    try:
+        if placement != 'existing':
+            _allocate(root, state, before)
+        active = _verify(root, state, before)
+        _write(audit/'swap-active.json', active)
+        return active
+    except BaseException:
+        if 'directory_inode' in state:
+            try:
+                _cleanup(root, run)
+            except (Exception, SystemExit):
+                # Leave private recovery evidence for the independent cleanup step.
+                pass
+        raise
+
+
+def cleanup(root: Path) -> None:
+    """Only disarm the recorded inode. Missing/ambiguous proof never authorizes deletion."""
+    with _authorized(root) as run:
+        _cleanup(root, run)
+
+
+def _cleanup(root, run):
+    record = root/'audit/swap-state.json'
+    try:
+        state = _read(record)
+    except FileNotFoundError:
+        active = root/'audit/swap-active.json'
+        if active.exists() and _read(active)['placement'] != 'existing':
+            raise ValueError('missing swap ownership')
+        return
+    if state['run'] != run:
+        raise ValueError('changed run')
+    phase = state['phase']
+    if phase in ('planned', 'cleaned'):
+        if 'inode' in state or os.path.lexists(_path(root, state).parent):
+            raise ValueError('unresolved swap ownership')
+        return
+    if phase not in ('root', 'directory', 'file', 'armed'):
+        raise ValueError('unknown swap phase')
+    path = _check_file(root, state, root_owned=phase=='root')
+    if phase in ('file', 'armed'):
+        entry = _swaps().get(str(path))
+        if entry is not None:
+            if phase != 'armed' or entry != ('file', state['file_bytes']-os.sysconf('SC_PAGE_SIZE')):
+                raise ValueError('unexpected active swap')
+            _sudo('/usr/sbin/swapoff', '--', str(path))
+        _check_file(root, state)
+        if str(path) in _swaps():
+            raise ValueError('swap still active')
+        path.unlink()
+        del state['inode']
+        state['phase'] = 'directory'
+        _write(record, state, replace=True)
+    _check_file(root, state, root_owned=phase=='root')
+    if state['placement'] == 'separate':
+        _sudo('/usr/bin/rmdir', '--', str(path.parent))
+    else:
+        path.parent.rmdir()
+    _write(record, dict(state, phase='cleaned'), replace=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['activate', 'cleanup'])
+    parser.add_argument('root', type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.action == 'activate':
+            activate(args.root, {})
+        else:
+            cleanup(args.root)
+    except subprocess.CalledProcessError as error:
+        return error.returncode if error.returncode > 0 else 128-error.returncode
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, SystemExit):
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
