@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from tools.ci.report import public_report, main, load_audit
+from tools.ci.runner import budget
 
 
 class ReportTests(unittest.TestCase):
@@ -53,9 +54,72 @@ class ReportTests(unittest.TestCase):
             series_sha256='a'*64,source_lock_sha256='a'*64,platform_index_sha256='a'*64,install_plan_sha256='a'*64,**hashes),
             inspection=dict(device_sha=sha,result='PASS-CI-BUILD',stock_input='index',effective_image='NOT-RUN',hardware='NOT-RUN',**hashes))
 
-        self.audit['before-cleaner'] = dict(cleaner_required=True,gap={'free_bytes':7851220992},
-                                            folders='/opt/hostedtoolcache/CodeQL PRIVATE-SENTINEL')
-        self.audit['before-sync'] = dict(cpu=4,ram_bytes=12<<30,free_bytes=109<<30,free_inodes=1000000,gap={})
+        for name, phase, free, inodes, cpu in [
+                ('before-setup','setup',60<<30,1000000,4),
+                ('before-cleaner','build',109186637824,1000000,4),
+                ('before-sync','build',109<<30,1000000,4),
+                ('after-sync','post-sync',28<<30,300000,4),
+                ('before-soong','post-sync',28<<30,300000,2),
+                ('after-build','post-sync',1,300000,1)]:
+            sample = dict(cpu=cpu,ram_bytes=12<<30,swap_bytes=3221221376,free_bytes=free,free_inodes=inodes)
+            self.audit[name] = dict(sample,**budget(sample,phase))
+        self.audit['before-cleaner'].update(cleaner_required=True,folders='/opt/hostedtoolcache/CodeQL PRIVATE-SENTINEL')
+        for stage in ('prepare','capacity','sync','compile','inspect'):
+            self.audit[stage+'-time'] = dict(code=0,seconds=1)
+
+    def test_success_requires_post_sync_evidence(self):
+        for name in ('after-sync','before-soong'):
+            for change in [None, dict(free_bytes=1), dict(ok=False), dict(gap={'free_bytes':1}),
+                           dict(jobs=None), dict(cpu=True), dict(jobs=5), dict(jobs=1),
+                           dict(reason=['free_bytes']), dict(ok=1), dict(swap_bytes=-1)]:
+                with self.subTest(name=name,change=change):
+                    audit = self.audit.copy()
+                    sample = audit.pop(name)
+                    if change is not None:
+                        audit[name] = dict(sample,**change)
+                    self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def test_success_requires_complete_measurements(self):
+        for name, key in [('before-setup','ram_bytes'), ('before-cleaner','free_bytes'),
+                          ('before-sync','swap_bytes'), ('after-sync','ok'), ('before-soong','gap'),
+                          ('before-sync','reason'), ('after-build','free_inodes'), ('after-build',None)]:
+            with self.subTest(name=name,key=key):
+                audit = self.audit.copy()
+                sample = audit.pop(name).copy()
+                if key:
+                    del sample[key]
+                    audit[name] = sample
+                self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def test_success_requires_observed_exit(self):
+        for stage in ('prepare','capacity','sync','compile','inspect'):
+            for timing in [None, dict(seconds=1), dict(code=0), dict(code=False,seconds=1),
+                           dict(code=0,seconds=True), dict(code=0,seconds=-1),
+                           dict(code=0,seconds=86401), dict(code=1,seconds=1)]:
+                with self.subTest(stage=stage,timing=timing):
+                    audit = {**self.audit,stage+'-time':timing}
+                    self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def test_compiler_jobs_use_lower_post_sync_budget_only(self):
+        self.audit['prepare-time']['seconds'] = 0
+        self.audit['compile-time']['seconds'] = 86400
+        for first, second in [(3,2),(2,3)]:
+            with self.subTest(first=first,second=second):
+                self.audit['after-sync'].update(cpu=first,jobs=first)
+                self.audit['before-soong'].update(cpu=second,jobs=second)
+                report = public_report(self.audit,self.run_info)
+                self.assertEqual((report['result'],report['jobs']),('PASS-CI-BUILD',2))
+
+    def test_first_failure_survives_missing_later_samples(self):
+        run = dict(self.run_info,compile='failure',inspect='skipped')
+        audit = dict(self.audit,phase='soong')
+        audit['compile-time'] = dict(code=143,seconds=42)
+        for key in ('after-build','inspect-time','before-soong','before-sync','before-cleaner'):
+            del audit[key]
+            with self.subTest(missing=key):
+                r = public_report(audit,run)
+                self.assertEqual((r['result'],r['first_failure'],r['phase'],r['exit_code']),
+                                 ('FAILED','compile','soong',143))
 
     def test_cleaner_outcomes(self):
         passed = ('PASS-CI-BUILD', None, None)

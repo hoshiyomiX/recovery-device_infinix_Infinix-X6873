@@ -19,7 +19,9 @@ TEXT_FIELDS = ('phase','reason','checkpoint')
 GRAPH_TARGETS = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
 PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
 SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
+MEASUREMENTS = ('ram_bytes','free_bytes','free_inodes','cpu','swap_bytes')
 GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
+GATE_PHASES = {'before-setup':'setup','before-sync':'build','after-sync':'post-sync','before-soong':'post-sync'}
 COUNTS = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0)
 IMAGES = ('intermediate','fragment','ramdisk','recovery')
 HASHES = IMAGES + ('source_lock','series','platform_index','install_plan')
@@ -33,16 +35,19 @@ def matches(value, pattern):
     return isinstance(value,str) and re.fullmatch(pattern,value) is not None
 
 
-def final_capacity(sample):
-    if not isinstance(sample,dict) or not number(sample.get('cpu')):
+def measured(sample):
+    return (isinstance(sample,dict) and all(number(sample.get(k)) is not None for k in MEASUREMENTS)
+            and sample['cpu'] > 0)
+
+
+def valid_gate(sample: object, phase: str) -> bool:
+    if not measured(sample):
         return False
-    if any(number(sample.get(k)) is None for k in ('free_bytes','free_inodes','ram_bytes')):
-        return False
-    if 'swap_bytes' in sample and number(sample['swap_bytes']) is None:
-        return False
-    expected = budget(sample,'build')
-    return expected['ok'] and all(type(sample[k]) is type(v) and sample[k]==v
-                                  for k,v in expected.items() if k in sample)
+    expected = budget(sample,phase)
+    return (expected['ok'] and sample.get('ok') is True and sample.get('gap')=={} and sample.get('reason')==[]
+            and number(sample.get('jobs'),4)==expected['jobs']
+            and all(k not in sample or (type(sample[k]) is type(expected[k]) and sample[k]==expected[k])
+                    for k in ('required_bytes','limits')))
 
 
 def soong_errors(raw):
@@ -92,17 +97,17 @@ def public_report(audit, run):
     report.update(device_sha=sha,run_id=run['run_id'],attempt='1')
     for name in SAMPLES:
         sample = audit.get(name,{})
-        keys = ('ram_bytes','free_bytes','free_inodes','cpu','swap_bytes')
         if not isinstance(sample,dict) or not sample:
             continue
-        clean = {k:number(sample.get(k)) for k in keys}
+        clean = {k:number(sample.get(k)) for k in MEASUREMENTS}
         gap = sample.get('gap',{})
-        clean['gap'] = {k:number(gap[k]) for k in keys if isinstance(gap,dict) and k in gap}
+        clean['gap'] = {k:number(gap[k]) for k in MEASUREMENTS if isinstance(gap,dict) and k in gap}
         report['resource_samples'][name] = clean
         if matches(sample.get('image_version'),r'[0-9.]{1,32}'):
             report['image_version'] = sample['image_version']
         if name in ('after-sync','before-soong') and number(sample.get('jobs'),4):
             report['jobs'] = min(report['jobs'] or 4,sample['jobs'])
+    driver_ok = True
     for stage in STAGES:
         outcome = run.get(stage)
         if stage=='cleaner':
@@ -111,15 +116,21 @@ def public_report(audit, run):
             required = observation.get('cleaner_required') if isinstance(observation,dict) else None
             if cleaner_ok(required,outcome):
                 continue
+            # A missing handoff is secondary if a driver actually failed.
+            if outcome in ('success','skipped') and any(run.get(s)=='failure' for s in STAGES):
+                continue
             report.update(first_failure=stage,phase=stage)
             if required is True and outcome=='failure':
                 report.update(result='FAILED',reason='CLEANUP')
             return report
         timing = audit.get(stage+'-time',{})
+        if not isinstance(timing,dict):
+            timing = {}
         report['stage_seconds'][stage] = number(timing.get('seconds'),86400)
-        if (outcome!='success' or number(timing.get('code',0),255)!=0
-                or (stage=='capacity' and not final_capacity(audit.get('before-sync')))):
-            code = number(timing.get('code'),255)
+        code = number(timing.get('code'),255)
+        if code!=0 or report['stage_seconds'][stage] is None:
+            driver_ok = False
+        if outcome!='success':
             phase = audit.get('phase') if stage=='compile' else stage
             report.update(first_failure=stage,exit_code=code,phase=phase if phase in PHASES+STAGES else None)
             if outcome=='failure':
@@ -139,6 +150,12 @@ def public_report(audit, run):
                     reason = 'KILLED'
                 report.update(reason=reason,result='FAILED')
             return report
+    # Evidence gaps must not hide a native driver failure. Cleanup and output
+    # can change disk usage, so only the four driver gates require headroom.
+    if not driver_ok or not measured(audit.get('before-cleaner')) or not measured(audit.get('after-build')):
+        return report
+    if not all(valid_gate(audit.get(name),phase) for name,phase in GATE_PHASES.items()):
+        return report
     source, build, inspection = (audit.get(k,{}) for k in ('source','build','inspection'))
     if not (isinstance(source.get('baseline'),dict) and source['baseline'].get('device_sha')==sha
             and all(number(source.get(k))==v for k,v in COUNTS.items())):
