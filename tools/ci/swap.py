@@ -10,6 +10,7 @@ G = 1 << 30
 TARGET = 12*G
 BEFORE_SYNC = 110*G
 MNT = Path('/mnt')
+SYS_BLOCK = Path('/sys/dev/block')
 
 
 def _count(value):
@@ -54,16 +55,31 @@ def _mount(path, mounts):
             or sum(m.target == mount.target for m in mounts) != 1
             or (mount.target != Path('/') and sum(m.device == mount.device and m.root == '/' for m in mounts) != 1)):
         raise ValueError('unverified mount')
-    # Do not count loop files, network block devices or opaque mappings as
-    # independent space on a hosted VM. /dev/root still works for workspace.
-    if path == MNT and (mount.target != MNT or not re.fullmatch(
-            r'/dev/(?:(?:sd|vd|xvd)[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(?:p[0-9]+)?)', mount.source)):
-        raise ValueError('unverified local volume')
+    if path == MNT and mount.target != MNT:
+        raise ValueError('not a separate mount')
     for flags in (mount.options, mount.super_options):
         values = set(flags.split(','))
         if 'rw' not in values or values.intersection(('ro', 'bind', 'rbind')):
             raise ValueError('unsupported mount options')
     return mount
+
+
+def _local_device(mount):
+    # A loop filesystem can consume space on the other volume. Verify both
+    # devices by kernel number, including Ubuntu's /dev/root mount alias.
+    try:
+        lines = (SYS_BLOCK/mount.device/'uevent').read_text().splitlines()
+        fields = dict(line.split('=', 1) for line in lines)
+    except (OSError, ValueError):
+        return None
+    name = fields.get('DEVNAME', '')
+    if (len(fields) != len(lines) or f"{fields.get('MAJOR')}:{fields.get('MINOR')}" != mount.device
+            or fields.get('DEVTYPE') not in ('disk', 'partition')
+            or not re.fullmatch(r'(?:(?:sd|vd|xvd)[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(?:p[0-9]+)?)', name)):
+        return None
+    if mount.source == '/dev/'+name or (mount.target == Path('/') and mount.source == '/dev/root'):
+        return name
+    return None
 
 
 def _identity(path, mounts):
@@ -112,13 +128,17 @@ def storage_samples(work: Path, proc: Path = Path('/proc')) -> tuple[dict, dict 
                 continue
         after = _mounts(info)
         samples = {}
+        local = set()
         for path, (identity, sample) in probes.items():
             try:
                 if _identity(path, after) == identity:
                     samples[path] = sample
+                    name = _local_device(identity[0])
+                    if name:
+                        local.add(name)
             except (OSError, ValueError, RuntimeError):
                 continue
-        return samples.get(work, {}), samples.get(MNT)
+        return samples.get(work, {}), samples.get(MNT) if len(local) == 2 else None
     except (OSError, ValueError):
         return {}, None
 

@@ -65,8 +65,18 @@ class StorageTests(unittest.TestCase):
         self.root_row = '33 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard\n'
         self.mnt_row = f'55 33 8:17 / {self.mnt} rw,relatime - xfs /dev/sdb1 rw\n'
         self.info.write_text(self.root_row+self.mnt_row)
+        self.blocks = tmp/'sys/dev/block'
+        self.block('8:1', 'sda1')
+        self.block('8:17', 'sdb1')
 
-    def probe(self, *, device=2065, flags=0, available=12*G, change=None):
+    def block(self, device, name, kind='partition'):
+        major, minor = device.split(':')
+        path = self.blocks/device
+        path.mkdir(parents=True, exist_ok=True)
+        (path/'uevent').write_text(f'MAJOR={major}\nMINOR={minor}\nDEVNAME={name}\nDEVTYPE={kind}\n')
+        return path
+
+    def probe(self, *, device=2065, work_device=2049, flags=0, available=12*G, change=None):
         # Keep real paths, permissions and symlinks; simulate two Linux block devices.
         real_stat = Path.stat
 
@@ -75,7 +85,7 @@ class StorageTests(unittest.TestCase):
             if path not in (self.work, self.mnt):
                 return st
             fields = list(st)
-            fields[stat.ST_DEV] = device if path == self.mnt else 2049
+            fields[stat.ST_DEV] = device if path == self.mnt else work_device
             if path == self.mnt:
                 fields[stat.ST_UID] = 0
             return os.stat_result(fields)
@@ -87,7 +97,8 @@ class StorageTests(unittest.TestCase):
                                    f_frsize=4096, f_favail=2000000,
                                    f_flag=flags if path == self.mnt else 0)
 
-        with (patch.object(swap, 'MNT', self.mnt), patch.object(Path, 'stat', inspect),
+        with (patch.object(swap, 'MNT', self.mnt), patch.object(swap, 'SYS_BLOCK', self.blocks),
+              patch.object(Path, 'stat', inspect),
               patch('os.statvfs', side_effect=space)):
             return swap.storage_samples(self.work, self.proc)
 
@@ -96,6 +107,38 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((work['free_bytes'], work['mount_id'], work['device']), (125*G, 33, 2049))
         self.assertEqual((candidate['free_bytes'], candidate['mount_id'], candidate['device']), (12*G, 55, 2065))
         self.assertEqual(swap.choose_storage(work, candidate, F)['placement'], 'separate')
+        self.info.write_text(self.root_row.replace('/dev/root', '/dev/sda1')+self.mnt_row)
+        self.assertEqual(swap.choose_storage(*self.probe(), F)['placement'], 'separate')
+
+    def test_workspace_backed_by_mnt_is_not_independent(self):
+        loop = self.block('7:0', 'loop0', 'disk')/'loop'
+        loop.mkdir()
+        (loop/'backing_file').write_text(str(self.mnt/'sparse.img')+'\n')
+        self.block('43:0', 'nbd0', 'disk')
+        for major, source in ((7,'loop0'), (43,'nbd0'), (7,'root'), (43,'root'), (7,'sda1')):
+            with self.subTest(major=major, source=source):
+                row = self.root_row.replace('8:1', f'{major}:0').replace('/dev/root', '/dev/'+source)
+                self.info.write_text(row+self.mnt_row)
+                work, other = self.probe(work_device=os.makedev(major, 0))
+                plan = swap.choose_storage(work, other, F)
+                self.assertEqual(plan['placement'], 'workspace')
+                self.assertEqual(plan['required_workspace_bytes'], 110*G+F)
+                short = swap.choose_storage(dict(work, free_bytes=110*G), other, F)
+                self.assertEqual((short['placement'], short['gap_bytes']), ('blocked', F))
+
+    def test_independence_requires_matching_block_evidence_on_both_sides(self):
+        for device in ('8:1', '8:17'):
+            path = self.blocks/device/'uevent'
+            original = path.read_text()
+            mismatch = original.replace('sda1', 'dm-0').replace('sdb1', 'vdb1')
+            for evidence in (None, '', original.replace('MINOR=', 'MINOR=9'), mismatch):
+                with self.subTest(device=device, evidence=evidence):
+                    if evidence is None:
+                        path.unlink()
+                    else:
+                        path.write_text(evidence)
+                    self.assertEqual(swap.choose_storage(*self.probe(), F)['placement'], 'workspace')
+                    path.write_text(original)
 
     def test_mnt_is_not_proof(self):
         row = self.mnt_row
