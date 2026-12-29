@@ -2,9 +2,101 @@
 import json
 import os
 import argparse
+import re
 import shutil
 import subprocess
 from pathlib import Path
+
+if __package__:
+    from . import swap
+else:
+    import swap
+
+
+def _cgroup_chain(proc, cgroup):
+    lines = (proc/'self/cgroup').read_text().splitlines()
+    if not lines or any(not re.fullmatch(r'(?:0::|[1-9][0-9]*:[^:]+:)/.*', line) for line in lines):
+        raise ValueError('invalid cgroup membership')
+    paths = [line[3:] for line in lines if line.startswith('0::')]
+    if not paths:  # No unified hierarchy.
+        return []
+    relative = Path(paths[0][1:])
+    if len(paths) != 1 or relative.is_absolute() or '..' in relative.parts:
+        raise ValueError('invalid cgroup path')
+    active = cgroup/relative
+    if not active.is_dir() or active.resolve() != cgroup.resolve()/relative:
+        raise ValueError('missing active cgroup')
+    return [active, *(cgroup/parent for parent in relative.parents)]
+
+
+def _controller(path):
+    try:
+        value = path.read_text().strip()
+    except FileNotFoundError:
+        return None
+    if path.suffix == '.max' and value == 'max':
+        return value
+    if not re.fullmatch(r'[0-9]+', value) or int(value) >= 1<<63:
+        raise ValueError('invalid cgroup measurement')
+    return int(value)
+
+
+def _capacity(chain, resource, total, free):
+    # Ancestor usage includes siblings: subtract current at the same level
+    # as each finite max, not the leaf usage from the smallest max.
+    limits = []
+    current = maximum = None
+    headroom = free
+    for index, group in enumerate(chain):
+        usage = _controller(group/(resource+'.current'))
+        limit = _controller(group/(resource+'.max'))
+        if index == 0:
+            current = usage
+        if limit == 'max':
+            maximum = 'max'
+        elif limit is not None:
+            limits.append(limit)
+            headroom = (max(0, min(headroom, limit-usage))
+                        if usage is not None and headroom is not None else None)
+    if limits:
+        maximum = min(limits)
+        total = min(total, maximum)
+    return current, maximum, total, headroom
+
+
+def memory_sample(proc: Path, cgroup: Path) -> dict:
+    """Read host bytes and visible cgroup v2 limits, preserving absent vs max vs zero."""
+    fields = ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree')
+    host = {}
+    for line in (proc/'meminfo').read_text().splitlines():
+        key, _, value = line.partition(':')
+        if key in fields:
+            match = re.fullmatch(r'\s*([0-9]+)\s+kB', value)
+            if not match or key in host:
+                raise ValueError('invalid host memory')
+            host[key] = int(match[1])*1024
+    if (len(host) != len(fields) or host['MemAvailable'] > host['MemTotal']
+            or host['SwapFree'] > host['SwapTotal']):
+        raise ValueError('incomplete or inconsistent host memory')
+    chain = _cgroup_chain(proc, cgroup)
+    ram_used, ram_max, ram, ram_free = _capacity(chain, 'memory', host['MemTotal'], host['MemAvailable'])
+    used, limit, effective, free = _capacity(chain, 'memory.swap', host['SwapTotal'], host['SwapFree'])
+    return dict(ram_bytes=ram, available_bytes=host['MemAvailable'], memory_current_bytes=ram_used,
+                memory_max_bytes=ram_max, ram_headroom_bytes=ram_free, swap_bytes=host['SwapTotal'],
+                swap_free_bytes=host['SwapFree'], swap_current_bytes=used, swap_max_bytes=limit,
+                effective_swap_bytes=effective, swap_headroom_bytes=free)
+
+
+def plan_capacity(work: dict, candidate: dict | None, memory: dict, page: int | None = None) -> dict:
+    """Pre-allocation only. Re-plan after each eligible workspace cleanup."""
+    size = swap.extra_file_bytes(memory['swap_bytes'], os.sysconf('SC_PAGE_SIZE') if page is None else page)
+    plan = swap.choose_storage(work, candidate, size)
+    limit = memory['swap_max_bytes']
+    feasible = (limit in (None, 'max') or (type(limit) is int and limit >= swap.TARGET))
+    if (not feasible or memory['ram_bytes'] < 12<<30 or not work
+            or type(work.get('free_inodes')) is not int or work['free_inodes'] < 1000000):
+        return dict(plan, placement='blocked', cleanup_required=False)
+    return dict(plan, cleanup_required=plan['gap_bytes'] > 0)
 
 
 def measure(root):
@@ -35,8 +127,20 @@ def budget(sample, phase):
     disk, inodes, ram = {'source':(36,700000,6), 'setup':(60,1000000,12), 'build':(81+28,1000000,12),
                          'probe':(60,1000000,12), 'post-sync':(28,300000,12)}[phase]
     limits = dict(free_bytes=disk << 30, free_inodes=inodes, ram_bytes=ram << 30)
+    return _evaluate(sample, limits)
+
+
+def stage2b_budget(sample, checkpoint):
+    """Post-activation checks for the future Stage 2B driver."""
+    disk, inodes = {'before-sync':(swap.BEFORE_SYNC,1000000), 'after-sync':(29<<30,300000),
+                    'before-soong':(28<<30,300000)}[checkpoint]
+    return _evaluate(sample, dict(free_bytes=disk, free_inodes=inodes, ram_bytes=12<<30,
+                                  effective_swap_bytes=swap.TARGET))
+
+
+def _evaluate(sample, limits):
     missing = [key for key, value in limits.items() if sample[key] < value]
-    return dict(ok=not missing, reason=missing, required_bytes=disk << 30,
+    return dict(ok=not missing, reason=missing, required_bytes=limits['free_bytes'],
                 limits=limits, gap={k:limits[k]-sample[k] for k in missing},
                 jobs=max(1, min(sample['cpu'], 4, ((sample['ram_bytes'] >> 30)-3)//3)))
 

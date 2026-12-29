@@ -10,6 +10,118 @@ from tools.ci.runner import budget
 from tools.ci.report import public_report
 
 
+G = 1 << 30
+
+
+class Stage2BCapacityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.proc = tmp/'proc'
+        (self.proc/'self').mkdir(parents=True)
+        (self.proc/'self/cgroup').write_text('0::/actions/job\n')
+        (self.proc/'meminfo').write_text('MemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n'
+                                         'SwapTotal: 3145724 kB\nSwapFree: 1048576 kB\n')
+        self.cg = tmp/'cgroup'
+        self.job = self.cg/'actions/job'
+        self.job.mkdir(parents=True)
+        self.work = dict(device=2049, mount_id=33, free_bytes=111*G, free_inodes=1000000)
+
+    def sample(self):
+        return runner.memory_sample(self.proc, self.cg)
+
+    def test_effective_swap_limits(self):
+        sample = self.sample()
+        self.assertEqual((sample['swap_bytes'], sample['swap_free_bytes']), (3221221376, G))
+        self.assertIsNone(sample['swap_max_bytes'])
+        self.assertIsNone(sample['swap_current_bytes'])
+        self.assertEqual(sample['effective_swap_bytes'], 3221221376)
+        self.assertEqual(sample['swap_headroom_bytes'], G)
+        other = dict(self.work, device=2065, mount_id=55, free_bytes=11*G)
+        self.assertEqual(runner.plan_capacity(self.work, other, sample, 4096)['placement'], 'separate')
+        (self.job/'memory.swap.current').write_text('0')
+        for limit, effective, placement in (('max', 3221221376, 'separate'), (0, 0, 'blocked'),
+                                             (8*G, 3221221376, 'blocked'), (12*G, 3221221376, 'separate')):
+            with self.subTest(limit=limit):
+                (self.job/'memory.swap.max').write_text(str(limit))
+                sample = self.sample()
+                self.assertEqual(sample['swap_max_bytes'], limit)
+                self.assertEqual(sample['effective_swap_bytes'], effective)
+                self.assertEqual(sample['swap_headroom_bytes'], min(G, effective))
+                plan = runner.plan_capacity(self.work, other, sample, 4096)
+                self.assertEqual(plan['placement'], placement)
+                self.assertFalse(plan['cleanup_required'])
+        (self.job.parent/'memory.swap.max').write_text(str(2*G))
+        (self.job.parent/'memory.swap.current').write_text(str(2*G-500))
+        sample = self.sample()
+        self.assertEqual(sample['effective_swap_bytes'], 2*G)
+        self.assertEqual(sample['swap_headroom_bytes'], 500)
+        self.assertEqual(sample['swap_current_bytes'], 0)
+        plan = runner.plan_capacity(self.work, None, sample, 4096)
+        self.assertEqual(plan['placement'], 'blocked')
+        self.assertFalse(plan['cleanup_required'])
+
+    def test_ram_headroom_uses_each_ancestor_usage(self):
+        (self.job/'memory.max').write_text(str(13*G))
+        (self.job/'memory.current').write_text(str(7*G))
+        (self.cg/'memory.max').write_text(str(14*G))
+        (self.cg/'memory.current').write_text(str(14*G-1))
+        sample = self.sample()
+        self.assertEqual((sample['available_bytes'], sample['ram_bytes']), (4*G, 13*G))
+        self.assertEqual(sample['memory_current_bytes'], 7*G)
+        self.assertEqual(sample['ram_headroom_bytes'], 1)
+        self.assertTrue(runner.plan_capacity(self.work, None, sample, 4096)['cleanup_required'])
+        (self.cg/'memory.max').write_text(str(11*G))
+        self.assertEqual(self.sample()['ram_headroom_bytes'], 0)
+        self.assertFalse(runner.plan_capacity(self.work, None, self.sample(), 4096)['cleanup_required'])
+
+    def test_corrupt_measurements_are_not_absent_controllers(self):
+        for file, bad in ((self.job/'memory.swap.max',''), (self.job/'memory.swap.current','max'),
+                          (self.job.parent/'memory.swap.max','-1'), (self.cg/'memory.max','1_000'),
+                          (self.job/'memory.current','unknown'), (self.job/'memory.swap.max',str(1<<64)),
+                          (self.proc/'self/cgroup','0::/../other'),
+                          (self.proc/'self/cgroup','garbage'), (self.proc/'meminfo','SwapTotal: -10 kB')):
+            with self.subTest(file=file, bad=bad):
+                original = file.read_text() if file.exists() else None
+                file.write_text(bad)
+                with self.assertRaises(ValueError):
+                    self.sample()
+                if original is None:
+                    file.unlink()
+                else:
+                    file.write_text(original)
+
+    def test_cleanup_reserves_swap(self):
+        sample = self.sample()
+        with patch('os.sysconf', side_effect={'SC_PAGE_SIZE':4096}.__getitem__):
+            plan = runner.plan_capacity(self.work, None, sample)
+        self.assertEqual(plan['placement'], 'blocked')
+        self.assertEqual(plan['file_bytes'], 9663684608)
+        self.assertEqual(plan['gap_bytes'], 8589942784)
+        self.assertTrue(plan['cleanup_required'])
+        other = dict(self.work, device=2065, mount_id=55, free_bytes=11*G)
+        separate = runner.plan_capacity(self.work, other, sample, 4096)
+        self.assertEqual(separate['placement'], 'separate')
+        self.assertFalse(separate['cleanup_required'])
+        for work, memory in ((dict(self.work, free_inodes=999999), sample),
+                             (self.work, dict(sample, ram_bytes=12*G-1)),
+                             (dict(self.work, free_bytes=None), sample), ({}, sample)):
+            for candidate in (None, other):
+                plan = runner.plan_capacity(work, candidate, memory, 4096)
+                self.assertEqual(plan['placement'], 'blocked')
+                self.assertFalse(plan['cleanup_required'])
+
+    def test_post_allocation_capacity(self):
+        for checkpoint, disk, inodes in (('before-sync',110,1000000), ('after-sync',29,300000),
+                                         ('before-soong',28,300000)):
+            sample = dict(cpu=4, ram_bytes=12*G, free_bytes=disk*G, free_inodes=inodes,
+                          swap_bytes=13*G, effective_swap_bytes=12*G)
+            self.assertTrue(runner.stage2b_budget(sample, checkpoint)['ok'])
+            for key in ('free_bytes', 'free_inodes', 'ram_bytes', 'effective_swap_bytes'):
+                result = runner.stage2b_budget({**sample, key:sample[key]-1}, checkpoint)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['gap'], {key:1})
+
+
 class PilotTests(unittest.TestCase):
     def test_run_51940928383_needs_space_before_sync(self):
         sample = dict(cpu=4,ram_bytes=16760315904,free_inodes=17512180,free_bytes=3646779392)
