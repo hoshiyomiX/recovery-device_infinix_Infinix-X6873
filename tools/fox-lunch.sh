@@ -65,16 +65,20 @@ if [[ ${2:-preflight} == build || ${2:-} == ci-build ]]; then
     fox_checkpoint stale-output
     [[ ! -e $out/vendor_boot.img && ! -L $out/vendor_boot.img ]]
     opts=()
+    mode=$2
+    phase() { if [[ $mode == ci-build ]]; then echo "$1" > "$X6873_AUDIT/phase"; fi; }
     if [[ $2 == ci-build ]]; then
         helper=(python3 -B device/infinix/Infinix-X6873/tools/ci/build.py)
         fox_checkpoint patched-source
-        "${helper[@]}" preflight --patched --top "$root" --audit "$X6873_AUDIT"
+        "${helper[@]}" preflight --patched --top "$root" --audit "$X6873_AUDIT" >&2
+        phase capacity
+        jobs=$(python3 -B device/infinix/Infinix-X6873/tools/ci/runner.py "${root%/*}" --phase post-sync --sample before-soong)
+        [[ $jobs =~ ^[1-4]$ ]]
+        if [[ $JOBS =~ ^[1-4]$ ]] && ((jobs < JOBS)); then JOBS=$jobs; fi
         opts=(X6873_CI=1 "X6873_AUDIT=$X6873_AUDIT")
         umask 022
     fi
     set +u
-    phase() { if [[ $mode == ci-build ]]; then echo "$1" > "$X6873_AUDIT/phase"; fi; }
-    mode=$2
     phase soong
     if [[ $mode == ci-build ]]; then
         python3 -B device/infinix/Infinix-X6873/tools/ci/soong.py "$JOBS" "${opts[@]}" > "$X6873_AUDIT/soong.log" 2>&1 || exit $?

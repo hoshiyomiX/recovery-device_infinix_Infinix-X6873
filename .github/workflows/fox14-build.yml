@@ -60,7 +60,7 @@ jobs:
           remove_packages_one_command: 'false'
       - id: capacity
         if: ${{ success() && steps.prepare.outcome == 'success' }}
-        timeout-minutes: 2
+        timeout-minutes: 5
         env:
           RUNNER_KIND: ${{ runner.environment }}
           CLEANER: ${{ steps.cleaner.outcome }}
@@ -69,7 +69,7 @@ jobs:
         if: ${{ success() && steps.capacity.outcome == 'success' }}
         env:
           RUNNER_KIND: ${{ runner.environment }}
-        timeout-minutes: 60
+        timeout-minutes: 50
         run: bash tools/ci/run.sh sync
       - id: compile
         env:
@@ -81,6 +81,12 @@ jobs:
           RUNNER_KIND: ${{ runner.environment }}
         timeout-minutes: 10
         run: bash tools/ci/run.sh inspect
+      - id: swap_cleanup
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' && steps.capacity.outcome != 'skipped' }}
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        timeout-minutes: 3
+        run: bash tools/ci/run.sh swap_cleanup
       - id: report
         timeout-minutes: 2
         if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
@@ -91,6 +97,7 @@ jobs:
           SYNC_RESULT: ${{ steps.sync.outcome }}
           COMPILE: ${{ steps.compile.outcome }}
           INSPECT: ${{ steps.inspect.outcome }}
+          SWAP_CLEANUP: ${{ steps.swap_cleanup.outcome }}
         run: python3 -B tools/ci/report.py
       - id: upload
         timeout-minutes: 3

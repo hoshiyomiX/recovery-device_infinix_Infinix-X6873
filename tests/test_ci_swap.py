@@ -605,3 +605,23 @@ class LifecycleTests(unittest.TestCase):
     def test_cleanup_without_setup(self):
         self.assertEqual(self.cli('cleanup'), 0)
         self.assertEqual(self.ops, ['authorize'])
+
+    def test_driver_activates_before_resampling(self):
+        (self.audit/'before-cleaner.json').write_text('{"cleaner_required":false}')
+        def measured(root):
+            self.assertEqual(self.record('swap-active')['placement'],'workspace')
+            return dict(runner.memory_sample(self.proc,self.cg),cpu=2,free_bytes=110*G,free_inodes=1000000)
+        with patch.object(runner,'measure',side_effect=measured):
+            runner.check_capacity(self.root,'skipped')
+        saved = json.loads((self.audit/'before-sync.json').read_bytes())
+        self.assertEqual((saved['effective_swap_bytes'],saved['jobs']),(12*G,2))
+        self.assertEqual(self.cli('cleanup'),0)
+
+    def test_driver_records_final_gap_without_activation(self):
+        (self.audit/'before-cleaner.json').write_text('{"cleaner_required":true}')
+        self.space = 110*G+self.size-51
+        with self.assertRaises(SystemExit):
+            runner.check_capacity(self.root,'success')
+        self.assertEqual(self.record('swap-plan')['gap_bytes'],51)
+        self.assertFalse((self.audit/'before-sync.json').exists())
+        self.assertEqual(self.ops,['authorize'])

@@ -141,7 +141,8 @@ class PilotTests(unittest.TestCase):
         return root
 
     def cleaner_fixture(self):
-        s = dict(cpu=4, ram_bytes=16759283712, free_inodes=18784496, free_bytes=109186637824)
+        s = dict(cpu=4, ram_bytes=16759283712, free_inodes=18784496, free_bytes=109186637824,
+                 swap_bytes=12*G, effective_swap_bytes=12*G, cleanup_required=True, gap={'free_bytes':8924962816})
         expected = tuple(map(Path, ('/usr/local/.ghcup', '/usr/share/swift',
                                     '/opt/hostedtoolcache/CodeQL', '/usr/share/miniconda')))
         return self.hosted_root(), s, expected
@@ -151,7 +152,7 @@ class PilotTests(unittest.TestCase):
         with patch('subprocess.run') as run, patch.object(runner, 'safe_tree', return_value=True):
             self.assertEqual(budget(s, 'build')['gap'], {'free_bytes': 7851220992})
             self.assertEqual(runner.cleaner_folders(root, s), expected)
-            for delta in (dict(free_bytes=109<<30), dict(ram_bytes=(12<<30)-1), dict(free_inodes=999999)):
+            for delta in (dict(cleanup_required=False), dict(cleanup_required=1)):
                 self.assertEqual(runner.cleaner_folders(root, {**s, **delta}), ())
             run.assert_not_called()
 
@@ -198,11 +199,11 @@ class PilotTests(unittest.TestCase):
                     self.assertEqual(output.read_text(), 'folders=\n')
                 observation = json.loads((root/'audit/before-cleaner.json').read_bytes())
                 self.assertIs(observation['cleaner_required'], required)
-                self.assertEqual(observation['gap'], {'free_bytes':7851220992})
+                self.assertEqual(observation['gap'], {'free_bytes':8924962816})
                 reserve.reset_mock()
                 os.environ['CLEANER'] = 'success' if required else 'skipped'
-                final = sample if required else dict(sample, free_bytes=109<<30)
-                with patch.object(runner, 'measure', return_value=final) as measure:
+                final = sample if required else dict(sample, free_bytes=110<<30)
+                with patch.object(runner.swap,'activate',return_value=final), patch.object(runner, 'measure', return_value=final) as measure:
                     if required:
                         with self.assertRaisesRegex(SystemExit, 'BLOCKED-CAPACITY'):
                             runner.main(args+['before-sync'])
@@ -211,7 +212,7 @@ class PilotTests(unittest.TestCase):
                     measure.assert_called_once_with(root)
                 reserve.assert_not_called()
                 saved = json.loads((root/'audit/before-sync.json').read_bytes())
-                self.assertEqual(saved['gap'], {'free_bytes':7851220992} if required else {})
+                self.assertEqual(saved['gap'], {'free_bytes':8924962816} if required else {})
 
     def test_missing_cleaner_dependency_never_exports_folders(self):
         for bc, tools in ((None, '/opt/tools'), ('/usr/bin/bc', '')):
@@ -235,31 +236,45 @@ class PilotTests(unittest.TestCase):
                 path.symlink_to(root/'target')
             elif raw:
                 path.write_text(raw)
-            with patch.object(runner,'measure') as measure, self.assertRaisesRegex(SystemExit,'MISSING-EVIDENCE'):
+            with (patch.object(runner,'measure') as measure, patch.object(runner.swap,'activate') as activate,
+                  self.assertRaisesRegex(SystemExit,'MISSING-EVIDENCE')):
                 runner.check_capacity(root, outcome)
             measure.assert_not_called()
+            activate.assert_not_called()
 
     def test_hosted_reclaim_stops_at_budget(self):
         root = self.hosted_root()
-        with patch.object(runner,'release_tool') as release:
-            sample = dict(cpu=4,ram_bytes=16760315904,free_inodes=17512180,free_bytes=90604179456)
-            enough = dict(sample,free_bytes=109<<30)
-            with patch.object(runner,'measure',side_effect=[sample,enough]):
-                self.assertEqual(runner.reserve_build_space(root),enough)
-                release.assert_called_once_with(root,Path('/usr/share/dotnet'))
-            release.reset_mock()
-            with patch.object(runner,'measure',return_value=enough):
-                self.assertEqual(runner.reserve_build_space(root),enough)
-                release.assert_not_called()
-            with patch.object(runner,'measure',return_value=sample):
-                with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
-                    runner.record(root,'build','before-sync',runner.reserve_build_space(root))
-                self.assertEqual(release.call_count,3)
-            release.reset_mock()
-            with patch.dict(os.environ,RUNNER_KIND='self-hosted'):
-                with self.assertRaises(SystemExit):
-                    runner.reserve_build_space(root)
-                release.assert_not_called()
+        work = dict(device=10,mount_id=1,free_bytes=111*G,free_inodes=2000000)
+        other = dict(work,device=20,mount_id=2)
+        enough = dict(work,free_bytes=110*G+9663684608)
+        sample = dict(cpu=4,ram_bytes=16*G,swap_bytes=3221221376,swap_max_bytes='max')
+        for storage, changes, count, gap in [
+                ([(work,None),(enough,None)],{},1,0), ([(work,None)]*4,{},3,8589942784),
+                ([(work,other)],{},0,0), ([(work,None)],dict(swap_bytes=12*G),0,0),
+                ([(work,None)],dict(swap_max_bytes=0),0,8589942784),
+                ([(work,None)],dict(ram_bytes=11*G),0,8589942784),
+                ([(dict(work,free_inodes=1000001),None)],{},0,8589942784)]:
+            with (self.subTest(changes=changes,count=count), patch.object(runner,'release_tool') as release,
+                  patch.object(runner.swap,'storage_samples',side_effect=storage),
+                  patch.object(runner,'measure',return_value=dict(sample,**changes)),patch('os.sysconf',return_value=4096)):
+                result = runner.reserve_build_space(root)
+                self.assertEqual(result['gap_bytes'],gap)
+                self.assertEqual(release.call_count,count)
+                if count:
+                    self.assertEqual(release.call_args_list[0].args,(root,Path('/usr/share/dotnet')))
+        with patch.dict(os.environ,RUNNER_KIND='self-hosted'), patch.object(runner,'release_tool') as release:
+            with self.assertRaises(SystemExit):
+                runner.reserve_build_space(root)
+            release.assert_not_called()
+
+    def test_post_sync_driver_rejects_shortfall(self):
+        root = self.hosted_root()
+        for name, disk in [('after-sync',29), ('before-soong',28)]:
+            sample = dict(cpu=4,ram_bytes=12*G,free_inodes=300000,free_bytes=disk*G-1,effective_swap_bytes=12*G-2)
+            with patch.object(runner,'measure',return_value=sample),self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
+                runner.main([str(root),'--phase','post-sync','--sample',name])
+            saved = json.loads((root/'audit'/(name+'.json')).read_bytes())
+            self.assertEqual(saved['gap'],{'free_bytes':1,'effective_swap_bytes':2})
 
     def test_no_removal_outside_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp, patch('subprocess.run') as run:
@@ -290,9 +305,10 @@ class PilotTests(unittest.TestCase):
             root = Path(tmp)
             (root/'audit').mkdir()
             with self.assertRaisesRegex(SystemExit,'BLOCKED-CAPACITY'):
-                record(root,'build','before-sync',dict(cpu=4,ram_bytes=16<<30,free_inodes=1000000,free_bytes=40<<30))
+                record(root,'build','before-sync',dict(cpu=4,ram_bytes=16<<30,free_inodes=1000000,free_bytes=40<<30,
+                                                       effective_swap_bytes=12*G))
             data = json.loads((root/'audit/before-sync.json').read_bytes())
-            self.assertEqual(data['gap'],{'free_bytes':69<<30})
+            self.assertEqual(data['gap'],{'free_bytes':70<<30})
 
     def test_no_privileged_setup_on_wrong_runner(self):
         with tempfile.TemporaryDirectory() as tmp:

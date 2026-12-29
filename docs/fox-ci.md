@@ -1,5 +1,50 @@
 # OrangeFox X6873: manual SP02 build
 
+## Stage 2B: verify capacity before building
+
+The manual build keeps the Stage 2A initial Soong profile and tests whether
+at least 12 GiB of **effective active swap** allows graph construction on the
+same runner class. GiB means 2³⁰ bytes. Compare these checkpoints:
+
+| Checkpoint | Free workspace | Free inodes | Effective RAM | Effective swap |
+|---|---:|---:|---:|---:|
+| `before-setup` | 60 GiB | 1,000,000 | 12 GiB | measured |
+| `before-sync`, after activation | 110 GiB | 1,000,000 | 12 GiB | 12 GiB |
+| `after-sync` | 29 GiB | 300,000 | 12 GiB | 12 GiB |
+| `before-soong`, after patched lunch and source check | 28 GiB | 300,000 | 12 GiB | 12 GiB |
+
+The first two build gates add a 1 GiB margin to the earlier 109/28 GiB
+limits. The estimated 81 GiB sync cost can vary. A finite ancestor cgroup
+limit can reduce usable RAM or swap below the host total. `JOBS` is the
+lower of the two post-sync budgets (1–4); only the initial Soong launcher
+also caps its affinity and job count at two.
+
+`prepare` measures before reclaiming anything. Only a disk shortfall allows
+the selective cleanup below. It re-plans after each internal candidate,
+stops at the dynamic target, and can request one batch of the remaining
+approved folders. `capacity` checks that handoff and measures again. The
+private `swap-plan` records the final choice and any remaining shortfall:
+
+- `existing`: keep the runner's swap; no new file when the total suffices.
+- `separate`: prefer an independently verified local filesystem at `/mnt`.
+  It needs the supplemental file size plus 1 GiB and two free inodes.
+  A shared device, bind mount or unsupported volume cannot count twice.
+- `workspace`: reserve the file size in addition to the 110 GiB workspace
+  minimum. Both options also budget the inodes used by setup and its records.
+- `blocked`: stop before sync if no placement satisfies the gates.
+
+Round the positive difference between 12 GiB and host swap up to a page,
+then add one header page. For the 2A total and 4,096-byte pages the file
+would be 9,663,684,608 bytes. `swap-active` verifies the placement, usable
+increase and effective limits. The driver takes a fresh `before-sync` sample
+and verifies capacity again after sync and immediately before Soong.
+
+The 240-minute job allocates 232 minutes across auth (1), prepare (15),
+cleaner (8), capacity (5), sync (50), compile (135), inspect (10),
+`swap_cleanup` (3), report (2) and upload (3). The longest of nine earlier
+successful sync steps was 1,000 seconds. This history does not explain the
+2A disconnect.
+
 ### Stage 2A result: runner disconnected during Soong
 
 [Run 52295783148](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52295783148)
@@ -141,7 +186,7 @@ on `19e9aeb` passed authorization and host checks. Runner `20261129.29.1`
 84.38 to 3.40 GiB, 24.60 GiB short of the 28 GiB minimum. `BLOCKED-CAPACITY`
 stopped compilation and inspection; no image digests were produced.
 
-The pre-sync check now reserves 109 GiB (81 for sync plus 28 for build).
+The original pre-sync check reserved 109 GiB (81 for sync plus 28 for build).
 Only on the disposable hosted build VM, if disk alone falls short, setup
 checks .NET, GHC and Android SDK directories in order, skipping symlinks and
 mounts. It removes unused installations until sufficient space is measured.
@@ -150,7 +195,7 @@ mounts. It removes unused installations until sufficient space is measured.
 on the same runner image stopped before sync. Setup increased free space from
 90,816,835,584 to 109,186,637,824 bytes, still 7,851,220,992 bytes short.
 
-If disk alone is still short, `prepare` now selects up to four directories:
+If disk alone is still short, `prepare` selects up to four directories:
 `/usr/local/.ghcup`, `/usr/share/swift`, `/opt/hostedtoolcache/CodeQL` and
 `/usr/share/miniconda`. Each must exist on the workspace filesystem, with no
 symlinks in its path and no mounts at or below the directory. One SHA-pinned
@@ -198,13 +243,23 @@ the run ID, attempt and SHA. Only `cleaner` may be skipped, and only when
 `prepare` selected no folders. `CLEANUP` means the required action failed.
 An unexpected cleaner outcome is `MISSING-EVIDENCE`.
 
-In `resource_samples`, compare `before-cleaner` (after internal cleanup)
-→ `before-sync` (fresh measurement even after a valid skip) → `after-sync`.
-An initial gap is observational. Even if the action succeeds, `capacity` must
-measure at least 109 GiB free, 1,000,000 free inodes and 12 GiB effective RAM
-before sync. After sync and before Soong the limits are 28 GiB, 300,000 inodes
-and 12 GiB RAM.
-`BLOCKED-CAPACITY` reports shortfalls in bytes or inodes. `BUILD-GRAPH` means
+Compare `resource_samples` with the table above. `before-cleaner` is
+observational. `BLOCKED-CAPACITY` reports measured gaps in bytes or inodes;
+use `swap-plan` for a shortfall before activation. `SWAP-SETUP` indicates
+an operation failure. `swap_cleanup` runs after inspection, including on
+prior failure when authorized, capacity ran and the job was not cancelled.
+It only tears down a verified run-owned file. No setup needs no teardown.
+Cleanup failure prevents success; earlier failures retain their cause and
+native status. A valid failure report can still be uploaded.
+
+The `capacity` and `after-sync` log lines expose allowlisted measurements
+and a placement enum. Missing measurements are null. Compile heartbeats
+start at zero and repeat every 30 seconds; the brief `capacity` phase before
+Soong may fall between samples. Runner loss can prevent teardown, reporting
+and upload. Earlier summaries or heartbeats alone cannot establish success;
+the disposable runner may be destroyed before final evidence is available.
+
+`BUILD-GRAPH` means
 required flags or the staging command could not be proved before compilation.
 Check `first_failure`, `phase`, `reason` and `exit_code` before another dispatch.
 For `soong` failures, `soong_errors` lists up to 12 distinct diagnostic hints

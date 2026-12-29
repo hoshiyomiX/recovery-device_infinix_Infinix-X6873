@@ -4,24 +4,28 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 if __package__:
-    from .runner import budget, cleaner_ok
+    from .runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap
 else:
-    from runner import budget, cleaner_ok
+    from runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap
 
-STAGES = ('prepare','cleaner','capacity','sync','compile','inspect')
+STAGES = ('prepare','cleaner','capacity','sync','compile','inspect','swap_cleanup')
 CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
                'product','release','variant','device','arch','product-out','receipt',
                'receipt-root','receipt-device','receipt-hash','checksum','source-recheck',
                'fox-flags','dependencies','stale-output','patched-source')
 TEXT_FIELDS = ('phase','reason','checkpoint')
 GRAPH_TARGETS = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
-PHASES = ('source','preflight','patch','lunch','soong','host-tools','graph','mka','postcheck')
-SAMPLES = ('before-setup','before-cleaner','before-sync','after-sync','before-soong','after-build')
-MEASUREMENTS = ('ram_bytes','free_bytes','free_inodes','cpu','swap_bytes')
+PHASES = ('source','preflight','patch','lunch','capacity','soong','host-tools','graph','mka','postcheck')
+SAMPLES = ('before-setup','before-cleaner','swap-plan','swap-active','before-sync','after-sync','before-soong','after-build')
+MEASUREMENTS = ('ram_bytes','free_bytes','free_inodes','swap_bytes','available_bytes','swap_free_bytes','effective_swap_bytes')
+LIMITS = ('memory_max_bytes','swap_max_bytes')
+OPTIONAL = ('memory_current_bytes','swap_current_bytes','ram_headroom_bytes','swap_headroom_bytes')
+PLAN = ('page_bytes','file_bytes','required_workspace_bytes','gap_bytes')
+PLACEMENTS = ('existing','separate','workspace')
 GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
-GATE_PHASES = {'before-setup':'setup','before-sync':'build','after-sync':'post-sync','before-soong':'post-sync'}
 COUNTS = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0)
 IMAGES = ('intermediate','fragment','ramdisk','recovery')
 HASHES = IMAGES + ('source_lock','series','platform_index','install_plan')
@@ -35,19 +39,75 @@ def matches(value, pattern):
     return isinstance(value,str) and re.fullmatch(pattern,value) is not None
 
 
-def measured(sample):
-    return (isinstance(sample,dict) and all(number(sample.get(k)) is not None for k in MEASUREMENTS)
-            and sample['cpu'] > 0)
+def measured(sample, *, plan=False):
+    if not (isinstance(sample,dict) and all(number(sample.get(k)) is not None for k in MEASUREMENTS)
+            and (plan or number(sample.get('cpu')))
+            and all(k in sample and (sample[k] is None or number(sample[k]) is not None) for k in OPTIONAL)
+            and all(k in sample and (sample[k] in (None,'max') or number(sample[k]) is not None) for k in LIMITS)):
+        return False
+    limit = number(sample['swap_max_bytes'])
+    ram_limit = number(sample['memory_max_bytes'])
+    total = sample['swap_bytes']
+    return (sample['swap_free_bytes'] <= total and (ram_limit is None or sample['ram_bytes'] <= ram_limit)
+            and sample['effective_swap_bytes'] == (total if limit is None else min(total,limit)))
 
 
-def valid_gate(sample: object, phase: str) -> bool:
+def valid_gate(sample: object, name: str) -> bool:
     if not measured(sample):
         return False
-    expected = budget(sample,phase)
+    expected = budget(sample,'setup') if name=='before-setup' else stage2b_budget(sample,name)
     return (expected['ok'] and sample.get('ok') is True and sample.get('gap')=={} and sample.get('reason')==[]
             and number(sample.get('jobs'),4)==expected['jobs']
-            and all(k not in sample or (type(sample[k]) is type(expected[k]) and sample[k]==expected[k])
-                    for k in ('required_bytes','limits')))
+            and number(sample.get('required_bytes'))==expected['required_bytes']
+            and sample.get('limits')==expected['limits'])
+
+
+def valid_swap(audit):
+    plan, active = audit.get('swap-plan'), audit.get('swap-active')
+    if not (measured(plan,plan=True) and measured(active) and active.get('ok') is True
+            and all(number(plan.get(k)) is not None for k in PLAN)
+            and plan.get('cleanup_required') is False and plan['gap_bytes']==0 and not preallocation_gap(plan)
+            and plan.get('placement') in PLACEMENTS and plan['placement']==active.get('placement')
+            and stage2b_budget(active,'before-sync')['ok'] and active['free_inodes']>=1000001):
+        return False
+    try:
+        size = swap.extra_file_bytes(plan['swap_bytes'],plan['page_bytes'])
+    except ValueError:
+        return False
+    required = swap.BEFORE_SYNC + (size if plan['placement']=='workspace' else 0)
+    total = plan['swap_bytes'] + (size-plan['page_bytes'] if size else 0)
+    return (plan['required_workspace_bytes']==required and (size==0)==(plan['placement']=='existing')
+            and plan['file_bytes']==number(active.get('file_bytes'))==size
+            and all(audit[name]['swap_bytes']==total for name in ('swap-active','before-sync','after-sync','before-soong')))
+
+
+def public_sample(name,sample):
+    clean = {k:number(sample.get(k)) for k in MEASUREMENTS+('cpu',)+LIMITS+OPTIONAL}
+    gap = sample.get('gap',{})
+    clean['gap'] = {k:number(gap[k]) for k in MEASUREMENTS+LIMITS if isinstance(gap,dict) and number(gap.get(k))}
+    if name in ('swap-plan','swap-active','before-cleaner'):
+        placement = sample.get('placement')
+        clean['placement'] = placement if placement in PLACEMENTS+('blocked',) else None
+        clean.update({k:number(sample.get(k)) for k in PLAN if k in sample})
+    if name=='swap-plan':
+        clean['gap'] = preallocation_gap(clean) if all(clean.get(k) is not None for k in PLAN) else {}
+    return clean
+
+
+def capacity_summary(audit,checkpoint):
+    plan = public_sample('swap-plan',audit.get('swap-plan',{}))
+    active = public_sample('swap-active',audit.get('swap-active',{}))
+    name = 'before-sync' if checkpoint=='capacity' else 'after-sync'
+    sample = public_sample(name,audit.get(name,{}))
+    if checkpoint=='capacity' and name not in audit:
+        sample = active if 'swap-active' in audit else plan
+    row = {key:sample[key] for key in MEASUREMENTS+LIMITS+OPTIONAL+('cpu',)}
+    gap = sample['gap'].get('free_bytes',sample.get('gap_bytes',0))
+    return dict(row,checkpoint=checkpoint,placement=active['placement'] or plan['placement'],
+                file_bytes=active.get('file_bytes',plan.get('file_bytes')),
+                gap_bytes=gap if sample['free_bytes'] is not None else None,
+                swap_gap_bytes=max(0,swap.TARGET-sample['effective_swap_bytes'])
+                if sample['effective_swap_bytes'] is not None else None)
 
 
 def soong_errors(raw):
@@ -99,14 +159,13 @@ def public_report(audit, run):
         sample = audit.get(name,{})
         if not isinstance(sample,dict) or not sample:
             continue
-        clean = {k:number(sample.get(k)) for k in MEASUREMENTS}
-        gap = sample.get('gap',{})
-        clean['gap'] = {k:number(gap[k]) for k in MEASUREMENTS if isinstance(gap,dict) and k in gap}
-        report['resource_samples'][name] = clean
+        report['resource_samples'][name] = public_sample(name,sample)
         if matches(sample.get('image_version'),r'[0-9.]{1,32}'):
             report['image_version'] = sample['image_version']
         if name in ('after-sync','before-soong') and number(sample.get('jobs'),4):
             report['jobs'] = min(report['jobs'] or 4,sample['jobs'])
+    cleanup = run.get('swap_cleanup')
+    report['swap_cleanup'] = cleanup if cleanup in ('success','failure','skipped','cancelled') else None
     driver_ok = True
     for stage in STAGES:
         outcome = run.get(stage)
@@ -117,7 +176,7 @@ def public_report(audit, run):
             if cleaner_ok(required,outcome):
                 continue
             # A missing handoff is secondary if a driver actually failed.
-            if outcome in ('success','skipped') and any(run.get(s)=='failure' for s in STAGES):
+            if outcome!='failure' and any(run.get(s)=='failure' for s in STAGES):
                 continue
             report.update(first_failure=stage,phase=stage)
             if required is True and outcome=='failure':
@@ -144,6 +203,12 @@ def public_report(audit, run):
                           'graph':'BUILD-GRAPH'}.get(report['phase'],stage.upper())
                 if stage=='prepare' and audit.get('reason') in ('BLOCKED-STOCK-INPUT','MISSING-DEPENDENCY'):
                     reason = audit['reason']
+                if stage=='capacity' or (stage=='compile' and phase=='capacity'):
+                    reason = 'SWAP-SETUP' if stage=='capacity' and audit.get('reason')=='SWAP-SETUP' else 'MISSING-EVIDENCE'
+                if stage=='capacity':
+                    plan = report['resource_samples'].get('swap-plan',{})
+                    if plan.get('placement')=='blocked':
+                        reason = 'BLOCKED-CAPACITY' if plan['gap'] else 'MISSING-EVIDENCE'
                 if report['resource_samples'].get(GATES.get(stage),{}).get('gap'):
                     reason = 'BLOCKED-CAPACITY'
                 if code==137:
@@ -154,7 +219,7 @@ def public_report(audit, run):
     # can change disk usage, so only the four driver gates require headroom.
     if not driver_ok or not measured(audit.get('before-cleaner')) or not measured(audit.get('after-build')):
         return report
-    if not all(valid_gate(audit.get(name),phase) for name,phase in GATE_PHASES.items()):
+    if not all(valid_gate(audit.get(name),name) for name in GATES.values()) or not valid_swap(audit):
         return report
     source, build, inspection = (audit.get(k,{}) for k in ('source','build','inspection'))
     if not (isinstance(source.get('baseline'),dict) and source['baseline'].get('device_sha')==sha
@@ -212,7 +277,8 @@ def load_audit(root):
 def main(env):
     run = dict(sha=env['GITHUB_SHA'],attempt=env['GITHUB_RUN_ATTEMPT'],run_id=env['GITHUB_RUN_ID'],
                prepare=env['PREPARE'],cleaner=env.get('CLEANER'),capacity=env.get('CAPACITY'),
-               sync=env['SYNC_RESULT'],compile=env['COMPILE'],inspect=env['INSPECT'])
+               sync=env['SYNC_RESULT'],compile=env['COMPILE'],inspect=env['INSPECT'],
+               swap_cleanup=env.get('SWAP_CLEANUP'))
     if not matches(run['run_id'],'[1-9][0-9]{0,19}') or run['attempt']!='1':
         return 1
     work = Path(env['RUNNER_TEMP'])/f"fox14-{run['run_id']}-{run['attempt']}"
@@ -234,4 +300,7 @@ def main(env):
 
 
 if __name__=='__main__':
-    raise SystemExit(main(os.environ))
+    if len(sys.argv)==4 and sys.argv[1]=='--summary' and sys.argv[3] in ('capacity','after-sync'):
+        print(json.dumps(capacity_summary(load_audit(Path(sys.argv[2])),sys.argv[3]),allow_nan=False))
+    else:
+        raise SystemExit(main(os.environ))

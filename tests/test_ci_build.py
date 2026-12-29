@@ -121,6 +121,7 @@ get_build_var() {
 export FOX_DEVICE_ENV=X6873 FOX_MANIFEST_ROOT=$PWD
 export ALLOW_MISSING_DEPENDENCIES=true
 lunch() {
+    step lunch || return $?
     export TARGET_PRODUCT=twrp_X6873 TARGET_RELEASE=ap2a TARGET_BUILD_VARIANT=eng
     export FOX_VENDOR_BOOT_RECOVERY=1 FOX_USE_DMSETUP=1
     export > "$receipt"
@@ -134,14 +135,23 @@ get_build_var() {
 }
 step() { echo "$1" >> trace; if [[ $FAIL == "$1" ]]; then return 17; fi; }
 python3() {
-    if [[ $2 == device/infinix/Infinix-X6873/tools/ci/build.py ]]; then step "$3"; else command python3 "$@"; fi
+    case $2 in
+        */ci/build.py)
+            if [[ $3 == preflight ]]; then [[ $4 == --patched ]] || return 19; fi
+            step "$3" ;;
+        */ci/runner.py)
+            [[ $3 == "${PWD%/*}" && $4 == --phase && $5 == post-sync && $6 == --sample && $7 == before-soong ]] || return 20
+            step before-soong || return $?
+            echo "$LIMIT" ;;
+        *) command python3 "$@" ;;
+    esac
 }
 mask() { command python3 -c 'import os; print(sorted(os.sched_getaffinity(0)))' >> masks; }
 m() { mask; step tools; }
 mka() {
     mask
     step mka || return $?
-    local expected='-j3 adbd vendorbootimage'
+    local expected="-j$EXPECTED adbd vendorbootimage"
     if [[ $FAIL != private ]]; then expected+=" X6873_CI=1 X6873_AUDIT=$PWD"; fi
     [[ $* == "$expected" ]] || return 18
     mkdir -p "$out"
@@ -165,22 +175,27 @@ if os.environ['FAIL'] == 'soong': sys.exit(17)
 if os.environ['FAIL'] == 'term': os.kill(os.getpid(), signal.SIGTERM)
 ''')
             soong.chmod(0o755)
-            steps = ['preflight','soong','tools','graph','mka']
+            steps = ['lunch','preflight','before-soong','soong','tools','graph','mka']
             parent = sorted(os.sched_getaffinity(0))
-            cases = [(step,17,steps[:i+1]) for i,step in enumerate(steps)]
-            cases += [('setup',125,['preflight']), ('term',143,steps[:2]), ('',0,steps),
-                      ('private',0,['soong','tools','dependencies','mka'])]
+            cases = [(step,17,steps[:i+1]) for i,step in enumerate(steps) if step != 'lunch']
+            cases += [('setup',125,steps[:3]), ('term',143,steps[:4]), ('',0,steps), ('lower',0,steps),
+                      ('private',0,['lunch','soong','tools','dependencies','mka'])]
             for fail, code, expected in cases:
                 private = fail == 'private'
                 for name in ['trace','receipt','argv','masks','phase','soong.log','out/target/product/Infinix-X6873/vendor_boot.img']:
                     (root/name).unlink(missing_ok=True)
                 jobs = 'bad' if fail == 'setup' else '3'
+                limit = '1' if fail == 'lower' else '4'
+                final = 1 if fail == 'lower' else 3
                 proc = subprocess.run(['bash',driver,root/'receipt','build' if private else 'ci-build'],cwd=root,capture_output=True,
-                                      env=dict(PATH=os.environ['PATH'],FAIL=fail,JOBS=jobs,X6873_AUDIT=str(root)))
+                                      env=dict(PATH=os.environ['PATH'],FAIL=fail,JOBS=jobs,LIMIT=limit,
+                                               EXPECTED=str(final),X6873_AUDIT=str(root)))
                 self.assertEqual(proc.returncode,code,proc.stderr)
                 self.assertEqual((root/'trace').read_text().splitlines(),expected)
                 digest = hashlib.sha256((root/'receipt').read_bytes()).hexdigest()
                 self.assertEqual(proc.stdout, f'{digest}  {root}/receipt\n'.encode())
+                if fail == 'before-soong':
+                    self.assertEqual((root/'phase').read_text(), 'capacity\n')
                 if fail in ('setup','term','soong'):
                     self.assertEqual((root/'phase').read_text(), 'soong\n')
                 if fail == 'setup':
@@ -188,7 +203,7 @@ if os.environ['FAIL'] == 'term': os.kill(os.getpid(), signal.SIGTERM)
                     self.assertNotIn(b'soong-affinity-setup',proc.stderr)
                 if 'soong' in expected:
                     args = ['--make-mode','nothing'] if private else [
-                        '--make-mode',f'-j{min(2,len(parent))}','nothing','X6873_CI=1',f'X6873_AUDIT={root}']
+                        '--make-mode',f'-j{min(2,final,len(parent))}','nothing','X6873_CI=1',f'X6873_AUDIT={root}']
                     self.assertEqual(json.loads((root/'argv').read_text()),args)
                     if not private:
                         # Bash may append a localized signal diagnostic on SIGTERM.

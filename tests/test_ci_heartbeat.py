@@ -105,7 +105,7 @@ class HeartbeatTests(unittest.TestCase):
         self.proc.rmdir()
         self.assert_soong(None, None)
 
-    def compile_fixture(self, fail):
+    def compile_fixture(self, fail, timing=True):
         tools = self.work/'fox_14.1/device/infinix/Infinix-X6873/tools'
         (tools/'ci').mkdir(parents=True)
         (tools/'ci/runner.py').write_text('print("PRIVATE after build")\n')
@@ -133,10 +133,13 @@ python3() {
                    GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',
                    GITHUB_REF='refs/heads/x6873/fox14-sp02', GITHUB_ACTOR_ID='1', OWNER_ID='1',
                    GITHUB_ACTOR='owner', TRIGGERING_ACTOR='owner', GITHUB_SHA='a'*40, GITHUB_RUN_ID='42')
+        if not timing:
+            (self.audit/'compile-time.json').mkdir()
         result = subprocess.run(['bash', 'tools/ci/run.sh', 'compile'], env=env,
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 143, result.stderr)
-        self.assertEqual(json.loads((self.audit/'compile-time.json').read_text())['code'], 143)
+        if timing:
+            self.assertEqual(json.loads((self.audit/'compile-time.json').read_text())['code'], 143)
         self.assertIn('PRIVATE after build', (self.audit/'compile.log').read_text())
         self.assertNotIn('PRIVATE', result.stdout + result.stderr)
         self.assertTrue((self.audit/'pid').exists(), 'monitor never started')
@@ -151,3 +154,70 @@ python3() {
 
     def test_monitor_failure_preserves_compile_status(self):
         self.assertEqual(self.compile_fixture(True), '')
+
+    def test_capacity_summary_is_public_safe(self):
+        from tools.ci.heartbeat import sample
+        (self.audit/'phase').write_text('capacity\n')
+        self.assertEqual(sample(self.work,self.proc)['phase'],'capacity')
+        stub = self.work/'noble.sh'
+        stub.write_text('''grep() { [[ $* == "-qx VERSION_CODENAME=noble /etc/os-release" ]]; }
+cut() { echo 42; }
+python3() {
+    if [[ $2 == tools/ci/runner.py ]]; then
+        command python3 "$work/private.py"
+    else
+        command python3 "$@"
+    fi
+}
+''')
+        (self.work/'private.py').write_text('''import os, sys
+for fd in range(3,256):
+    try: os.write(fd,b'PRIVATE')
+    except OSError: pass
+print('PRIVATE',file=sys.stderr)
+print(3)
+sys.exit(int(os.environ['STATUS']))
+''')
+        (self.work/'bin').mkdir()
+        (self.work/'bin/bash').write_text('#!'+shutil.which('bash')+'\necho PRIVATE\necho PRIVATE >&2\n')
+        (self.work/'bin/bash').chmod(0o700)
+        env = dict(PATH=os.environ['PATH'],USER='runner',BASH_ENV=str(stub),GITHUB_WORKSPACE=str(self.work),
+                   RUNNER_TEMP=str(self.work.parent),RUNNER_KIND='github-hosted',RUNNER_ARCH='X64',RUNNER_OS='Linux',
+                   GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_RUN_ID='42',GITHUB_SHA='a'*40,
+                   GITHUB_REPOSITORY='hoshiyomiX/recovery-device_infinix_Infinix-X6873',GITHUB_ACTOR_ID='1',OWNER_ID='1',
+                   GITHUB_REF='refs/heads/x6873/fox14-sp02',GITHUB_ACTOR='owner',TRIGGERING_ACTOR='owner')
+        data = dict(placement='workspace',file_bytes=9663684608,swap_bytes=12<<30,effective_swap_bytes=12<<30,
+                    free_bytes=110<<30,swap_free_bytes=11<<30,available_bytes=7<<30,swap_max_bytes='max',
+                    pid=93939,argv=['PRIVATE'],path='/PRIVATE',memory_current_bytes='PRIVATE',gap={})
+        for name in ('swap-active','before-sync','after-sync'):
+            (self.audit/(name+'.json')).write_text(json.dumps(data))
+        for stage, checkpoint, code in [('capacity','capacity',0),('sync','after-sync',0),('capacity','capacity',143)]:
+            if code:
+                for name in ('swap-active','before-sync'):
+                    (self.audit/(name+'.json')).unlink()
+                plan = dict(data,placement='blocked',gap_bytes=51,required_workspace_bytes=(110<<30)+51)
+                (self.audit/'swap-plan.json').write_text(json.dumps(plan))
+            result = subprocess.run(['bash','tools/ci/run.sh',stage],env=dict(env,STATUS=str(code)),
+                                    capture_output=True,text=True,timeout=8)
+            self.assertEqual(result.returncode,code,result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()),1)
+            for secret in ('PRIVATE','93939','argv','pid',str(self.work)):
+                self.assertNotIn(secret,result.stdout+result.stderr)
+            row = json.loads(result.stdout)
+            self.assertEqual(row['checkpoint'],checkpoint)
+            self.assertEqual(row['placement'],'blocked' if code else 'workspace')
+            self.assertEqual(row['gap_bytes'],51 if code else 0)
+            for key in ('swap_bytes','effective_swap_bytes','free_bytes','swap_free_bytes','available_bytes'):
+                self.assertEqual(row[key],data[key])
+            self.assertTrue(all(v is None or type(v) is int for k,v in row.items() if k not in ('checkpoint','placement')))
+            if stage=='sync':
+                self.assertEqual((self.audit/'jobs').read_text(),'3\n')
+
+    def test_timing_failure_preserves_compile_status(self):
+        self.assertEqual(self.compile_fixture(True,timing=False), '')
+
+    def test_absent_after_sync_does_not_replay_active_sample(self):
+        from tools.ci.report import capacity_summary
+        row = capacity_summary({'swap-active':dict(placement='workspace',free_bytes=111<<30)},'after-sync')
+        self.assertIsNone(row['free_bytes'])
+        self.assertIsNone(row['gap_bytes'])

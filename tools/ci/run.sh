@@ -19,7 +19,7 @@ if [[ $1 == prepare ]]; then
     git merge-base --is-ancestor 38ca85b354bf68c6022922f21bfb1b3cea657b32 "$GITHUB_SHA"
     mkdir "$work" "$work"/{bin,home,audit}
 fi
-[[ -d $audit && ! -L $audit && $1 =~ ^(prepare|capacity|sync|compile|inspect)$ ]]
+[[ -d $audit && ! -L $audit && $1 =~ ^(prepare|capacity|sync|compile|inspect|swap_cleanup)$ ]]
 start=$(cut -d. -f1 /proc/uptime)
 monitor_pid=
 finish() {
@@ -28,11 +28,31 @@ finish() {
         kill "$monitor_pid" 2>/dev/null || :
         wait "$monitor_pid" 2>/dev/null || :
     fi
-    now=$(cut -d. -f1 /proc/uptime)
-    printf '{"seconds":%d,"code":%d}\n' "$((now-start))" "$rc" > "$audit/$1-time.json"
+    if ! { now=$(cut -d. -f1 /proc/uptime) &&
+        printf '{"seconds":%d,"code":%d}\n' "$((now-start))" "$rc" > "$audit/$1-time.json"; } 2>/dev/null; then
+        if ((rc == 0)); then rc=1; fi
+    fi
     exit "$rc"
 }
 trap 'finish "$1"' EXIT
+# Redirect each private command directly. Never pass a duplicate of the
+# Actions log descriptor through env -i into sync or the build.
+if [[ $1 == capacity || $1 == sync ]]; then
+    log=$audit/$1.log
+    rc=0
+    if [[ $1 == capacity ]]; then
+        checkpoint=capacity
+        python3 -B tools/ci/runner.py "$work" --phase build --sample before-sync > "$log" 2>&1 || rc=$?
+    else
+        checkpoint=after-sync
+        "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA" > "$log" 2>&1
+        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" 2>> "$log" || rc=$?
+    fi
+    python3 -B tools/ci/report.py --summary "$audit" "$checkpoint" 2>> "$log" || {
+        if ((rc == 0)); then rc=1; fi
+    }
+    exit "$rc"
+fi
 if [[ $1 == compile ]]; then
     python3 -B tools/ci/heartbeat.py "$work" 2>/dev/null &
     monitor_pid=$!
@@ -44,11 +64,8 @@ case $1 in
             rc=$?; echo BLOCKED-STOCK-INPUT > "$audit/reason"; exit "$rc"
         }
         bash tools/ci/prepare.sh "$work" build ;;
-    capacity)
-        python3 -B tools/ci/runner.py "$work" --phase build --sample before-sync ;;
-    sync)
-        "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA"
-        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" ;;
+    swap_cleanup)
+        python3 -B tools/ci/swap.py cleanup "$work" ;;
     compile)
         cd "$top"
         rc=0

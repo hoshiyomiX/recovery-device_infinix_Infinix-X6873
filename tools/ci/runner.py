@@ -101,13 +101,12 @@ def plan_capacity(work: dict, candidate: dict | None, memory: dict, page: int | 
 
 def measure(root):
     fs = os.statvfs(root)
-    memory = {s.split(':')[0]:int(s.split()[1])*1024 for s in Path('/proc/meminfo').read_text().splitlines()
-              if s.startswith(('MemTotal:', 'SwapTotal:'))}
-    ram = memory['MemTotal']
+    memory = memory_sample(swap.PROC, swap.CGROUP)
     cpu = len(os.sched_getaffinity(0))
-    cpu, ram = effective_limits(Path('/sys/fs/cgroup'),cpu,ram)
-    return dict(free_bytes=fs.f_bavail*fs.f_frsize, free_inodes=fs.f_favail, cpu=cpu,
-                ram_bytes=ram, swap_bytes=memory['SwapTotal'], image_version=os.getenv('ImageVersion'))
+    for group in _cgroup_chain(swap.PROC, swap.CGROUP):
+        cpu, memory['ram_bytes'] = effective_limits(group,cpu,memory['ram_bytes'])
+    return dict(memory, free_bytes=fs.f_bavail*fs.f_frsize, free_inodes=fs.f_favail, cpu=cpu,
+                image_version=os.getenv('ImageVersion'))
 
 
 def effective_limits(cg, cpu, ram):
@@ -131,7 +130,7 @@ def budget(sample, phase):
 
 
 def stage2b_budget(sample, checkpoint):
-    """Post-activation checks for the future Stage 2B driver."""
+    """Post-activation checks, including both sync and pre-Soong margins."""
     disk, inodes = {'before-sync':(swap.BEFORE_SYNC,1000000), 'after-sync':(29<<30,300000),
                     'before-soong':(28<<30,300000)}[checkpoint]
     return _evaluate(sample, dict(free_bytes=disk, free_inodes=inodes, ram_bytes=12<<30,
@@ -178,25 +177,48 @@ def validate_runner(root):
 
 def cleaner_folders(root: Path, sample: dict) -> tuple[Path, ...]:
     validate_runner(root)
-    if budget(sample, 'build')['reason'] != ['free_bytes']:
+    if sample.get('cleanup_required') is not True:
         return ()
     mounts = mount_points()
     return tuple(path for path in CLEANER_DIRS if safe_tree(root, path, mounts))
 
 
+def preallocation_gap(plan):
+    # Account for the lifecycle's durable records and, on shared storage,
+    # the directory and file. A disk cleanup cannot fix another failed gate.
+    reserve = 2 if not plan['file_bytes'] else (5 if plan['required_workspace_bytes'] > swap.BEFORE_SYNC else 3)
+    limits = dict(free_bytes=plan['required_workspace_bytes'], free_inodes=1000000+reserve, ram_bytes=12<<30)
+    if type(plan['swap_max_bytes']) is int:
+        limits['swap_max_bytes'] = swap.TARGET
+    return {k:v-plan[k] for k,v in limits.items() if type(plan[k]) is int and plan[k]<v}
+
+
+def allocation_sample(root):
+    sample = measure(root)
+    work, other = swap.storage_samples(root)
+    plan = plan_capacity(work,other,sample)
+    sample.update(plan,free_bytes=work.get('free_bytes'),free_inodes=work.get('free_inodes'))
+    sample['gap'] = preallocation_gap(sample)
+    sample['cleanup_required'] = plan['cleanup_required'] and list(sample['gap'])==['free_bytes']
+    return sample
+
+
 def reserve_build_space(root):
     validate_runner(root)
-    sample = measure(root)
+    sample = allocation_sample(root)
     for path in UNUSED_TOOLS:
-        if budget(sample,'build')['reason']!=['free_bytes']:
+        if not sample['cleanup_required']:
             break
         release_tool(root,path)
-        sample = measure(root)
+        sample = allocation_sample(root)
     return sample
 
 
 def record(root, phase, name, sample):
-    result = budget(sample, phase)
+    if (phase,name) in (('build','before-sync'),('post-sync','after-sync'),('post-sync','before-soong')):
+        result = stage2b_budget(sample,name)
+    else:
+        result = budget(sample, phase)
     if name:
         with (root/'audit'/(name+'.json')).open('x') as out:
             json.dump(dict(sample,**result),out)
@@ -210,7 +232,7 @@ def plan_cleaner(root: Path, output: Path) -> None:
     sample = reserve_build_space(root)
     folders = cleaner_folders(root, sample)
     with (root/'audit/before-cleaner.json').open('x') as out:
-        json.dump(dict(sample, **budget(sample,'build'), cleaner_required=bool(folders)), out)
+        json.dump(dict(sample, cleaner_required=bool(folders)), out)
     if folders and (not shutil.which('bc') or not os.getenv('AGENT_TOOLSDIRECTORY')):
         (root/'audit/reason').write_text('MISSING-DEPENDENCY\n')
         raise SystemExit('MISSING-DEPENDENCY')
@@ -233,6 +255,16 @@ def check_capacity(root: Path, outcome: str) -> None:
         raise SystemExit('MISSING-EVIDENCE') from None
     if not isinstance(observation,dict) or not cleaner_ok(observation.get('cleaner_required'), outcome):
         raise SystemExit('MISSING-EVIDENCE')
+    # The cleaner snapshot is advisory. Activation checks the runner again,
+    # re-probes both mounts and journals the final plan even when blocked.
+    try:
+        swap.activate(root,{})
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, RuntimeError, SystemExit) as error:
+        code = error.returncode if isinstance(error,subprocess.CalledProcessError) else 1
+        try:
+            (root/'audit/reason').write_text('SWAP-SETUP\n')
+        finally:
+            raise SystemExit(code if code>0 else 128-code) from None
     record(root,'build','before-sync',measure(root))
 
 

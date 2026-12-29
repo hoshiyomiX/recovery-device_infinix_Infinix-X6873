@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from tools.ci.report import public_report, main, load_audit
-from tools.ci.runner import budget
+from tools.ci.runner import budget, stage2b_budget
 
 
 class ReportTests(unittest.TestCase):
@@ -47,24 +47,34 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         sha = 'a'*40
         self.run_info = dict(sha=sha,run_id='42',attempt='1',prepare='success',sync='success',compile='success',inspect='success')
-        self.run_info.update(cleaner='success',capacity='success')
+        self.run_info.update(cleaner='success',capacity='success',swap_cleanup='success')
         source = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0,baseline=dict(device_sha=sha))
         hashes = {k+'_sha256':'b'*64 for k in ('intermediate','fragment','ramdisk','recovery')}
         self.audit = dict(source=source,build=dict(device_commit=sha,status='COMPILED-UNREVIEWED',stock_input='index',
             series_sha256='a'*64,source_lock_sha256='a'*64,platform_index_sha256='a'*64,install_plan_sha256='a'*64,**hashes),
             inspection=dict(device_sha=sha,result='PASS-CI-BUILD',stock_input='index',effective_image='NOT-RUN',hardware='NOT-RUN',**hashes))
 
+        memory = dict(ram_bytes=12<<30, available_bytes=4<<30, memory_max_bytes='max',
+                      memory_current_bytes=None, ram_headroom_bytes=4<<30, swap_bytes=12<<30,
+                      effective_swap_bytes=12<<30, swap_free_bytes=10<<30, swap_max_bytes='max',
+                      swap_current_bytes=None, swap_headroom_bytes=10<<30)
+        self.audit['swap-plan'] = dict(memory,placement='existing',file_bytes=0,page_bytes=4096,
+            free_bytes=111<<30,free_inodes=2000000,required_workspace_bytes=110<<30,gap_bytes=0,cleanup_required=False)
+        self.audit['swap-active'] = dict(memory,placement='existing',file_bytes=0,ok=True,
+                                         free_bytes=111<<30,free_inodes=1999999,cpu=4)
         for name, phase, free, inodes, cpu in [
                 ('before-setup','setup',60<<30,1000000,4),
                 ('before-cleaner','build',109186637824,1000000,4),
-                ('before-sync','build',109<<30,1000000,4),
-                ('after-sync','post-sync',28<<30,300000,4),
+                ('before-sync','build',110<<30,1000000,4),
+                ('after-sync','post-sync',29<<30,300000,4),
                 ('before-soong','post-sync',28<<30,300000,2),
                 ('after-build','post-sync',1,300000,1)]:
-            sample = dict(cpu=cpu,ram_bytes=12<<30,swap_bytes=3221221376,free_bytes=free,free_inodes=inodes)
-            self.audit[name] = dict(sample,**budget(sample,phase))
+            sample = dict(memory,cpu=cpu,free_bytes=free,free_inodes=inodes)
+            result = (stage2b_budget(sample,name) if name in ('before-sync','after-sync','before-soong')
+                      else budget(sample,phase))
+            self.audit[name] = dict(sample,**result)
         self.audit['before-cleaner'].update(cleaner_required=True,folders='/opt/hostedtoolcache/CodeQL PRIVATE-SENTINEL')
-        for stage in ('prepare','capacity','sync','compile','inspect'):
+        for stage in ('prepare','capacity','sync','compile','inspect','swap_cleanup'):
             self.audit[stage+'-time'] = dict(code=0,seconds=1)
 
     def test_success_requires_post_sync_evidence(self):
@@ -92,7 +102,7 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
 
     def test_success_requires_observed_exit(self):
-        for stage in ('prepare','capacity','sync','compile','inspect'):
+        for stage in ('prepare','capacity','sync','compile','inspect','swap_cleanup'):
             for timing in [None, dict(seconds=1), dict(code=0), dict(code=False,seconds=1),
                            dict(code=0,seconds=True), dict(code=0,seconds=-1),
                            dict(code=0,seconds=86401), dict(code=1,seconds=1)]:
@@ -111,15 +121,16 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual((report['result'],report['jobs']),('PASS-CI-BUILD',2))
 
     def test_first_failure_survives_missing_later_samples(self):
-        run = dict(self.run_info,compile='failure',inspect='skipped')
+        run = dict(self.run_info,compile='failure',inspect='skipped',swap_cleanup='failure')
         audit = dict(self.audit,phase='soong')
         audit['compile-time'] = dict(code=143,seconds=42)
-        for key in ('after-build','inspect-time','before-soong','before-sync','before-cleaner'):
+        for key in ('after-build','inspect-time','before-soong','before-sync','before-cleaner',
+                    'swap-plan','swap-active','swap_cleanup-time'):
             del audit[key]
             with self.subTest(missing=key):
                 r = public_report(audit,run)
-                self.assertEqual((r['result'],r['first_failure'],r['phase'],r['exit_code']),
-                                 ('FAILED','compile','soong',143))
+                self.assertEqual((r['result'],r['first_failure'],r['phase'],r['exit_code'],r['reason']),
+                                 ('FAILED','compile','soong',143,'COMPILE'))
 
     def test_cleaner_outcomes(self):
         passed = ('PASS-CI-BUILD', None, None)
@@ -210,7 +221,7 @@ class ReportTests(unittest.TestCase):
             audit.mkdir(parents=True)
             env = dict(GITHUB_SHA='a'*40,GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1',RUNNER_TEMP=str(base),
                        GITHUB_STEP_SUMMARY=base/'summary',GITHUB_OUTPUT=base/'output',
-                       PREPARE='success',CLEANER='success',CAPACITY='success',SYNC_RESULT='success',COMPILE='success',INSPECT='success')
+                       PREPARE='success',CLEANER='success',CAPACITY='success',SYNC_RESULT='success',COMPILE='success',INSPECT='success',SWAP_CLEANUP='success')
             self.audit['build']['source_lock_sha256']=hashlib.sha256(json.dumps(self.audit['source']).encode()).hexdigest()
             for name,record in self.audit.items():
                 (audit/(name+'.json')).write_text(json.dumps(record))
@@ -234,3 +245,70 @@ class ReportTests(unittest.TestCase):
             record['log']='PRIVATE-SENTINEL\n/home/user'
         self.audit['build']['series_sha256']='PRIVATE-SENTINEL'
         self.assertNotIn('PRIVATE-SENTINEL',json.dumps(public_report(self.audit,self.run_info)))
+
+    def test_stage2b_report_contract(self):
+        for name in ('swap-plan','swap-active','swap_cleanup-time'):
+            audit = self.audit.copy()
+            del audit[name]
+            self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE',name)
+        for name, changes in [('swap-plan',dict(placement='workspace')), ('swap-plan',dict(file_bytes=True)),
+                              ('swap-active',dict(placement='/PRIVATE')), ('swap-active',dict(ok=1)),
+                              ('swap-active',dict(effective_swap_bytes=(12<<30)-1)),
+                              ('swap-active',dict(swap_max_bytes=1)), ('swap-active',dict(file_bytes=4096)),
+                              ('before-sync',dict(free_bytes=109<<30)),('after-sync',dict(free_bytes=28<<30)),
+                              ('before-soong',dict(swap_free_bytes='PRIVATE')),('after-sync',dict(swap_bytes=13<<30)),
+                              ('before-sync',dict(effective_swap_bytes=1)),('after-sync',dict(effective_swap_bytes=True)),
+                              ('before-soong',dict(swap_max_bytes=0)), ('before-soong',dict(effective_swap_bytes=1))]:
+            with self.subTest(name=name,changes=changes):
+                audit = {**self.audit,name:dict(self.audit[name],**changes)}
+                report = public_report(audit,self.run_info)
+                self.assertEqual(report['result'],'MISSING-EVIDENCE')
+                self.assertNotIn('PRIVATE',json.dumps(report))
+        for outcome in ('failure','skipped',None,'unknown'):
+            r = public_report(self.audit,dict(self.run_info,swap_cleanup=outcome))
+            self.assertEqual(r['first_failure'],'swap_cleanup')
+            self.assertEqual(r['result'],'FAILED' if outcome=='failure' else 'MISSING-EVIDENCE')
+        for placement, disk in [('workspace',120),('separate',110)]:
+            plan = self.audit['swap-plan']
+            plan.update(placement=placement,swap_bytes=3221221376,effective_swap_bytes=3221221376,
+                        swap_free_bytes=0,swap_headroom_bytes=0,file_bytes=9663684608,free_bytes=disk<<30,
+                        required_workspace_bytes=(110<<30)+(9663684608 if placement=='workspace' else 0))
+            self.audit['swap-active'].update(placement=placement,file_bytes=9663684608)
+            r = public_report(self.audit,self.run_info)
+            self.assertEqual(r['result'],'PASS-CI-BUILD')
+            self.assertEqual(r['resource_samples']['swap-active']['placement'],placement)
+            plan['required_workspace_bytes'] += 1
+            self.assertEqual(public_report(self.audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def test_capacity_failures(self):
+        run = dict(self.run_info,capacity='failure',sync='skipped',compile='skipped',inspect='skipped',swap_cleanup='failure')
+        del self.audit['before-sync'], self.audit['swap-active']
+        self.audit['capacity-time']['code'] = 143
+        self.audit['reason'] = 'SWAP-SETUP'
+        r = public_report(self.audit,run)
+        self.assertEqual((r['reason'],r['exit_code']),('SWAP-SETUP',143))
+        self.audit['swap-plan'].update(placement='blocked',free_bytes=(110<<30)-19,gap_bytes=19,cleanup_required=True)
+        r = public_report(self.audit,run)
+        self.assertEqual(r['reason'],'BLOCKED-CAPACITY')
+        self.assertEqual(r['resource_samples']['swap-plan']['gap'],{'free_bytes':19})
+        del self.audit['swap-plan'],self.audit['reason']
+        self.assertEqual(public_report(self.audit,run)['reason'],'MISSING-EVIDENCE')
+        run = dict(self.run_info,compile='failure',inspect='skipped')
+        self.audit['phase'] = 'capacity'
+        self.audit['before-soong'].update(gap={'effective_swap_bytes':1},effective_swap_bytes=(12<<30)-1)
+        r = public_report(self.audit,run)
+        self.assertEqual((r['reason'],r['phase']),('BLOCKED-CAPACITY','capacity'))
+
+    def test_missing_probe_is_not_an_operation_failure(self):
+        run = dict(self.run_info,capacity='failure',sync='skipped',compile='skipped',inspect='skipped')
+        del self.audit['before-sync'],self.audit['swap-active']
+        self.audit['swap-plan'].update(placement='blocked',free_bytes=None,free_inodes=None)
+        self.audit['reason'] = 'SWAP-SETUP'
+        self.assertEqual(public_report(self.audit,run)['reason'],'MISSING-EVIDENCE')
+
+    def test_missing_cleanup_outcome_does_not_hide_first_failure(self):
+        run = dict(self.run_info,compile='failure',inspect='skipped',cleaner=None,swap_cleanup=None)
+        self.audit['phase'] = 'soong'
+        self.audit['compile-time']['code'] = 143
+        r = public_report(self.audit,run)
+        self.assertEqual((r['reason'],r['exit_code']),('COMPILE',143))

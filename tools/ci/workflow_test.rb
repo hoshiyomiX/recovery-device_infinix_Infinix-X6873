@@ -63,9 +63,9 @@ raise 'pilot host' unless pilot.dig('jobs','host','uses') == './.github/workflow
 fox = pilot.fetch('jobs').fetch('fox')
 raise 'pilot dependencies' unless fox['needs'] == %w[authorize host]
 raise 'runner' unless fox['runs-on']=='ubuntu-24.04' && fox['timeout-minutes']==240
-raise 'steps' unless fox['steps'].filter_map { |s| s['id'] } == %w[auth prepare cleaner capacity sync compile inspect report upload]
+raise 'steps' unless fox['steps'].filter_map { |s| s['id'] } == %w[auth prepare cleaner capacity sync compile inspect swap_cleanup report upload]
 upload = fox['steps'].last
-raise 'order' unless fox['steps'].map { |s| s['timeout-minutes'] } == [nil,1,15,8,2,60,135,10,2,3]
+raise 'order' unless fox['steps'].map { |s| s['timeout-minutes'] } == [nil,1,15,8,5,50,135,10,3,2,3]
 raise 'checkout' unless fox['steps'].first.key?('uses')
 raise 'actions' unless fox['steps'].count { |s| s.key?('uses') } == 3
 step = fox['steps'][3]
@@ -77,13 +77,15 @@ expected_cleaner_inputs = {'principal_dir'=>'${{ runner.temp }}','remove_folders
 raise 'cleaner inputs' unless step.fetch('with') == expected_cleaner_inputs
 raise 'capacity condition' unless fox['steps'][4]['if']=="${{ success() && steps.prepare.outcome == 'success' }}"
 raise 'sync condition' unless fox['steps'][5]['if']=="${{ success() && steps.capacity.outcome == 'success' }}"
+raise 'cleanup condition' unless fox['steps'][8]['if']=="${{ !cancelled() && steps.auth.outcome == 'success' && steps.capacity.outcome != 'skipped' }}"
 raise 'unexpected condition' if fox['steps'].values_at(0,1,2,6,7).any? { |s| s.key?('if') }
 runner = {'RUNNER_KIND'=>'${{ runner.environment }}'}
 report = {'PREPARE'=>'${{ steps.prepare.outcome }}','CLEANER'=>'${{ steps.cleaner.outcome }}',
   'CAPACITY'=>'${{ steps.capacity.outcome }}','SYNC_RESULT'=>'${{ steps.sync.outcome }}',
-  'COMPILE'=>'${{ steps.compile.outcome }}','INSPECT'=>'${{ steps.inspect.outcome }}'}
+  'COMPILE'=>'${{ steps.compile.outcome }}','INSPECT'=>'${{ steps.inspect.outcome }}',
+  'SWAP_CLEANUP'=>'${{ steps.swap_cleanup.outcome }}'}
 raise 'job env' unless fox['env']=={'OWNER_ID'=>'${{ github.repository_owner_id }}','TRIGGERING_ACTOR'=>'${{ github.triggering_actor }}'}
-raise 'step env' unless fox['steps'].map { |s| s['env'] } == [nil,nil,runner,nil,runner.merge('CLEANER'=>report['CLEANER']),runner,runner,runner,report,nil]
+raise 'step env' unless fox['steps'].map { |s| s['env'] } == [nil,nil,runner,nil,runner.merge('CLEANER'=>report['CLEANER']),runner,runner,runner,runner,report,nil]
 raise 'upload action' unless upload['uses']=='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 raise 'upload condition' unless upload['if']=="${{ !cancelled() && steps.auth.outcome == 'success' && steps.report.outputs.report_ready == 'true' }}"
 raise 'report condition' unless fox['steps'][-2]['if']=="${{ !cancelled() && steps.auth.outcome == 'success' }}"
@@ -93,5 +95,6 @@ raise 'concurrency' unless fox['concurrency']=={'group'=>'x6873-fox14-manual','c
 raise 'upload' unless upload.dig('with','path') == '${{ runner.temp }}/fox14-${{ github.run_id }}-${{ github.run_attempt }}/public/report.json' && upload.dig('with','retention-days')==7 && upload.dig('with','if-no-files-found')=='error'
 raise 'pilot commands' unless fox['steps'].filter_map { |s| s['run'] } == [
   'bash tools/ci/run.sh authorize', 'bash tools/ci/run.sh prepare', 'bash tools/ci/run.sh capacity', 'bash tools/ci/run.sh sync',
-  'bash tools/ci/run.sh compile', 'bash tools/ci/run.sh inspect', 'python3 -B tools/ci/report.py'
+  'bash tools/ci/run.sh compile', 'bash tools/ci/run.sh inspect', 'bash tools/ci/run.sh swap_cleanup',
+  'python3 -B tools/ci/report.py'
 ]

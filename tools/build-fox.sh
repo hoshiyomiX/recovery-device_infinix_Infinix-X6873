@@ -46,8 +46,6 @@ if [[ $1 == ci-build ]]; then
     patches apply
     patches verify > "$AUDIT/applied.json"
     cmp "$AUDIT/postimages.json" "$AUDIT/applied.json"
-    jobs=$(python3 -B "$device/tools/ci/runner.py" "${top%/*}" --phase post-sync --sample before-soong)
-    if ((jobs < JOBS)); then JOBS=$jobs; fi
     echo lunch > "$AUDIT/phase"
     session ci-build "$AUDIT"
     echo postcheck > "$AUDIT/phase"
