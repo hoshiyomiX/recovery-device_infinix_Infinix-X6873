@@ -410,6 +410,66 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn('swapoff', self.ops)
         self.assertFalse(self.directory.exists())
 
+    def assert_unresolved_setup(self):
+        self.assertNotEqual(self.cli(), 0)
+        self.assertIn('swapon', self.ops)
+        self.assertFalse((self.audit/'swap-active.json').exists())
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertNotIn('swapoff', self.ops)
+        self.assertTrue(self.file.exists())
+        self.assertIn(str(self.file), self.swaps.read_text())
+
+    def test_missing_armed_record_prevents_success(self):
+        self.after['swapon'] = (self.audit/'swap-state.json').unlink
+        self.assert_unresolved_setup()
+
+    def test_missing_record_and_failed_final_verification(self):
+        def lose_state():
+            (self.audit/'swap-state.json').unlink()
+            self.memory(self.total)
+        self.after['swapon'] = lose_state
+        self.assert_unresolved_setup()
+        # The run-specific directory or table entry alone still proves unresolved setup.
+        self.table()
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertTrue(self.file.exists())
+        self.table(active=True)
+        self.directory.rename(self.tmp/'hidden')
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertNotIn('swapoff', self.ops)
+
+    def test_changed_armed_record_prevents_success(self):
+        def change_state():
+            state = self.record('swap-state')
+            state['inode'] += 1
+            (self.audit/'swap-state.json').write_text(json.dumps(state))
+        self.after['swapon'] = change_state
+        self.assert_unresolved_setup()
+
+    def test_changed_record_blocks_rollback_on_failed_verification(self):
+        def change_state():
+            state = self.record('swap-state')
+            state['unexpected'] = True
+            (self.audit/'swap-state.json').write_text(json.dumps(state))
+            self.memory(self.total)
+        self.after['swapon'] = change_state
+        self.assert_unresolved_setup()
+
+    def test_missing_plan_and_state_with_separate_activity(self):
+        self.separate = True
+        self.table(active=True)
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertEqual(self.ops, ['authorize'])
+
+    def test_no_state_after_planning_only(self):
+        plan = self.audit/'swap-plan.json'
+        plan.write_text(json.dumps(self.plan()))
+        plan.chmod(0o600)
+        self.assertEqual(self.cli('cleanup'), 0)
+        self.swaps.write_text('malformed\n')
+        self.assertNotEqual(self.cli('cleanup'), 0)
+        self.assertEqual(self.ops, ['authorize', 'authorize'])
+
     def test_missing_active_file(self):
         self.after['swapon'] = self.table
         self.assertNotEqual(self.cli(), 0)

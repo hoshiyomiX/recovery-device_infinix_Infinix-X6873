@@ -364,10 +364,11 @@ def _allocate(root, state, before):
         os.fsync(fd)
     finally:
         os.close(fd)
-    state['phase'] = 'armed'
-    _check_file(root, state)
+    armed = dict(state, phase='armed')
+    _check_file(root, armed)
     _sudo('/usr/sbin/mkswap', '--', str(path))
-    _write(record, state, replace=True)
+    _write(record, armed, replace=True)
+    state['phase'] = 'armed'
     _check_file(root, state)
     if _swaps() != before:
         raise ValueError('changed active swaps')
@@ -390,6 +391,8 @@ def _verify(root, state, before):
     if (not gate['ok'] or work['free_inodes'] < 1000001
             or state['placement'] == 'separate' and other['free_bytes'] < G):
         raise ValueError('insufficient active capacity')
+    if size and (state['phase'] != 'armed' or _read(root/'audit/swap-state.json') != state):
+        raise ValueError('changed swap ownership')
     return dict(sample, ok=True)
 
 
@@ -429,7 +432,7 @@ def _activate(root, plan, run):
     except BaseException:
         if 'directory_inode' in state:
             try:
-                _cleanup(root, run)
+                _cleanup(root, run, expected=state)
             except (Exception, SystemExit):
                 # Leave private recovery evidence for the independent cleanup step.
                 pass
@@ -442,15 +445,45 @@ def cleanup(root: Path) -> None:
         _cleanup(root, run)
 
 
-def _cleanup(root, run):
+def _check_no_setup(root, run):
+    audit = root/'audit'
+    try:
+        plan = _read(audit/'swap-plan.json')
+    except FileNotFoundError:
+        plan = None
+    try:
+        active = _read(audit/'swap-active.json')
+    except FileNotFoundError:
+        active = None
+    if plan is not None and plan['placement'] not in ('existing', 'blocked', 'workspace', 'separate'):
+        raise ValueError('invalid swap plan')
+    if active is not None and (active['placement'] != 'existing' or active['file_bytes'] != 0
+                               or plan is None or plan['placement'] != 'existing'):
+        raise ValueError('missing swap ownership')
+    # A plan can precede setup. Even if it was lost, neither run path may remain.
+    swaps = _swaps()
+    for placement in ('workspace', 'separate'):
+        path = _path(root, dict(run=run, placement=placement))
+        if str(path) in swaps:
+            raise ValueError('unowned active swap')
+        try:
+            path.parent.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError('unowned swap directory')
+
+
+def _cleanup(root, run, *, expected=None):
     record = root/'audit/swap-state.json'
     try:
         state = _read(record)
     except FileNotFoundError:
-        active = root/'audit/swap-active.json'
-        if active.exists() and _read(active)['placement'] != 'existing':
-            raise ValueError('missing swap ownership')
+        if expected is not None:
+            raise
+        _check_no_setup(root, run)
         return
+    if expected is not None and state != expected:
+        raise ValueError('changed swap ownership')
     if state['run'] != run:
         raise ValueError('changed run')
     phase = state['phase']
@@ -460,6 +493,9 @@ def _cleanup(root, run):
         return
     if phase not in ('root', 'directory', 'file', 'armed'):
         raise ValueError('unknown swap phase')
+    if phase == 'armed' and set(state) != {'run', 'placement', 'file_bytes', 'phase', 'work', 'parent',
+                                          'directory_inode', 'device', 'inode'}:
+        raise ValueError('invalid armed record')
     path = _check_file(root, state, root_owned=phase=='root')
     if phase in ('file', 'armed'):
         entry = _swaps().get(str(path))
