@@ -221,6 +221,20 @@ class ExtraReclaimTests(unittest.TestCase):
         self.assertEqual([item['id'] for item in self.reclaim()['items']], ids.split())
         self.assertEqual(self.removed[4:], list(self.paths))
 
+    def test_extra_receipt_reaches_capacity_summary(self):
+        from tools.ci.report import capacity_summary, load_audit
+        for path in self.paths:
+            self.install(Path(path))
+        self.gains = [0]*13+[8292286464]
+        runner.reclaim_extra(self.root)
+        row = capacity_summary(load_audit(self.root/'audit'),'capacity')
+        self.assertIsInstance(row.get('reclaim'),dict)
+        receipt = row['reclaim']
+        self.assertEqual(receipt['delta_bytes'],8292286464)
+        self.assertEqual([item['delta_bytes'] for item in receipt['items']],[0]*13+[8292286464])
+        self.assertEqual(receipt['items'][-1]['id'],'powershell')
+        self.assertNotIn('/usr/',str(row))
+
     def test_extra_refuses_unsafe_or_unnecessary(self):
         for field, value in [('ram_bytes', 12*G-1), ('swap_max_bytes', 12*G-1),
                              ('free_inodes', 1000004), ('free_bytes', self.needed)]:

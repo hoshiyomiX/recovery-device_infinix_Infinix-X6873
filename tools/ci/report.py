@@ -7,10 +7,10 @@ import re
 import sys
 
 if __package__:
-    from .runner import (allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
+    from .runner import (EXTRA_TOOLS, allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
                         stage2b_budget, swap, verification_gap)
 else:
-    from runner import (allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
+    from runner import (EXTRA_TOOLS, allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
                         stage2b_budget, swap, verification_gap)
 
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect','swap_cleanup')
@@ -29,6 +29,11 @@ LIMITS = ('memory_max_bytes','swap_max_bytes')
 OPTIONAL = ('memory_current_bytes','swap_current_bytes','ram_headroom_bytes','swap_headroom_bytes')
 PLAN = ('page_bytes','file_bytes','required_workspace_bytes','gap_bytes')
 PLACEMENTS = ('existing','separate','workspace')
+MNT_MEASURED = ('short-inodes','short-bytes','eligible')
+MNT_STATUSES = MNT_MEASURED + ('not-needed','workspace-invalid','not-mounted','unsafe-parent',
+                              'unsupported-mount','identity-changed','shared','workspace-backing-unverified',
+                              'mnt-backing-unverified','probe-error')
+RECLAIM_STATUSES = ('skipped','unmeasured','pending','failed','removed')
 GATES = {'prepare':'before-setup','capacity':'before-sync','sync':'after-sync','compile':'before-soong'}
 COUNTS = dict(projects=660,critical=32,external=2,sync_diffs=4,file_pins=1,errors=0)
 IMAGES = ('intermediate','fragment','ramdisk','recovery')
@@ -117,7 +122,47 @@ def failed_allocation(audit):
     return clean
 
 
+def _change(before,after):
+    delta = after-before if before is not None and after is not None else None
+    return dict(before_bytes=before,after_bytes=after,delta_bytes=delta)
+
+
+def public_reclaim(raw: object) -> dict | None:
+    if not isinstance(raw,dict) or not isinstance(raw.get('items'),list) or len(raw['items'])>len(EXTRA_TOOLS):
+        return None
+    before, after = number(raw.get('before_bytes')), number(raw.get('after_bytes'))
+    if before is None or 'after_bytes' not in raw or (raw['after_bytes'] is not None and after is None):
+        return None
+    items, seen = [], set()
+    fields = ('estimated_bytes','before_bytes','after_bytes')
+    for index,item in enumerate(raw['items']):
+        if not isinstance(item,dict):
+            return None
+        name, status = item.get('id'), item.get('status')
+        if (not isinstance(name,str) or name not in EXTRA_TOOLS or name in seen or status not in RECLAIM_STATUSES
+                or any(k not in item or (item[k] is not None and number(item[k]) is None) for k in fields)):
+            return None
+        seen.add(name)
+        estimate, start, end = (item[k] for k in fields)
+        if status in ('pending','failed','removed'):
+            if not estimate or start is None or (status=='pending' and end is not None):
+                return None
+            if (status!='removed' or end is None) and index!=len(raw['items'])-1:
+                return None
+            if end is None:
+                # In particular, pending journals still hold the previous measurement.
+                after = None
+        elif end is not None or estimate==0:
+            return None
+        elif status=='unmeasured' and (estimate is not None or start is not None):
+            return None
+        items.append(dict(id=name,status=status,estimated_bytes=estimate,**_change(start,end)))
+    return dict(items=items,**_change(before,after))
+
+
 def public_sample(name,sample):
+    if not isinstance(sample,dict):
+        sample = {}
     clean = {k:number(sample.get(k)) for k in MEASUREMENTS+('cpu',)+LIMITS+OPTIONAL}
     gap = sample.get('gap',{})
     clean['gap'] = {k:number(gap[k]) for k in MEASUREMENTS+LIMITS if isinstance(gap,dict) and number(gap.get(k))}
@@ -127,6 +172,10 @@ def public_sample(name,sample):
         fields = ('file_bytes',) if name=='swap-failed' else PLAN
         clean.update({k:number(sample.get(k)) for k in fields if k in sample})
     if name=='swap-plan':
+        status = sample.get('mnt_status')
+        clean['mnt_status'] = status if status in MNT_STATUSES else None
+        for key in ('mnt_free_bytes','mnt_free_inodes'):
+            clean[key] = number(sample.get(key)) if status in MNT_MEASURED else None
         clean['gap'] = preallocation_gap(clean) if all(clean.get(k) is not None for k in PLAN) else {}
     if name=='swap-failed' or (name=='swap-active' and clean['placement']=='separate'):
         clean['separate_free_bytes'] = number(sample.get('separate_free_bytes'))
@@ -153,6 +202,9 @@ def capacity_summary(audit,checkpoint):
         elif plan['placement']=='blocked':
             sample = plan
     row = {key:sample[key] for key in MEASUREMENTS+LIMITS+OPTIONAL+('cpu',)}
+    if checkpoint=='capacity':
+        row.update({key:plan[key] for key in ('mnt_status','mnt_free_bytes','mnt_free_inodes')})
+        row['reclaim'] = public_reclaim(audit.get('reclaim'))
     gap = sample['gap'].get('free_bytes',sample.get('gap_bytes',0))
     separate = sample.get('separate_free_bytes')
     separate_inodes = sample.get('separate_free_inodes')
@@ -216,7 +268,7 @@ def public_report(audit, run):
                   hardware='NOT-RUN', **{key+'_sha256':None for key in HASHES})
     if not (matches(sha,'[0-9a-f]{40}') and matches(run.get('run_id'),'[1-9][0-9]{0,19}') and run.get('attempt')=='1'):
         return report
-    report.update(device_sha=sha,run_id=run['run_id'],attempt='1')
+    report.update(device_sha=sha,run_id=run['run_id'],attempt='1',reclaim=public_reclaim(audit.get('reclaim')))
     for name in SAMPLES:
         if name==PREALLOCATION_FAILURE:
             failed = failed_allocation(audit)
@@ -284,6 +336,8 @@ def public_report(audit, run):
                         reason = 'BLOCKED-CAPACITY' if plan['gap'] else 'MISSING-EVIDENCE'
                 if report['resource_samples'].get(GATES.get(stage),{}).get('gap'):
                     reason = 'BLOCKED-CAPACITY'
+                if stage=='capacity' and audit.get('reason')=='EXTRA-CLEANUP':
+                    reason = 'EXTRA-CLEANUP'
                 if code==137:
                     reason = 'KILLED'
                 report.update(reason=reason,result='FAILED')
@@ -315,10 +369,17 @@ def public_report(audit, run):
     return report
 
 
+def _unique_object(pairs):
+    data = dict(pairs)
+    if len(data)!=len(pairs):
+        raise ValueError('duplicate JSON key')
+    return data
+
+
 def load_audit(root):
     audit = {}
     source_hash = None
-    for name in SAMPLES + tuple(s+'-time' for s in STAGES) + ('source','build','inspection') + TEXT_FIELDS:
+    for name in SAMPLES + tuple(s+'-time' for s in STAGES) + ('source','build','inspection','reclaim') + TEXT_FIELDS:
         path = root/(name if name in TEXT_FIELDS else name+'.json')
         try:
             if path.resolve()!=path.absolute() or not path.is_file() or path.stat().st_size>2**20:
@@ -327,7 +388,8 @@ def load_audit(root):
             if name in TEXT_FIELDS:
                 audit[name] = raw.decode().strip()
                 continue
-            data = json.loads(raw)
+            strict = name in ('reclaim','swap-plan')
+            data = json.loads(raw,object_pairs_hook=_unique_object if strict else None)
             if isinstance(data,dict):
                 audit[name] = data
             if name=='source':

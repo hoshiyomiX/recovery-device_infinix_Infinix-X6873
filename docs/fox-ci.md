@@ -1,5 +1,64 @@
 # OrangeFox X6873: manual SP02 build
 
+## Stage 2C: explain placement and measure extra cleanup
+
+Stage 2B stopped **8,292,286,464 bytes short** of the workspace target.
+At the same starting point (119,482,998,784 bytes free), gaining 9 GiB
+would leave 1,371,389,952 bytes above the 127,775,285,248-byte requirement.
+That 9 GiB is an unmeasured planning target, not a deletion quota. The
+installed sizes and actual gains on the next runner are unknown.
+
+After the existing cleaner handoff, `capacity` can make one extra pass on
+the authorized disposable GitHub-hosted runner under the activation lock.
+Disk must be the only shortfall, including the inode reserves for setup.
+The fixed candidates, in order, are:
+
+| Report ID | Installation |
+|---|---|
+| `az-modules` | `/usr/share/az_15.6.1` |
+| `julia` | `/usr/local/julia1.13.4` |
+| `azure` | `/opt/az` |
+| `gcloud` | `/usr/lib/google-cloud-sdk` |
+| `aws` | `/usr/local/aws-cli` |
+| `sam` | `/usr/local/aws-sam-cli` |
+| `chromium` | `/usr/local/share/chromium` |
+| `chrome` | `/opt/google/chrome` |
+| `edge` | `/opt/microsoft/msedge` |
+| `firefox` | `/usr/lib/firefox` |
+| `sqlpackage` | `/usr/local/sqlpackage` |
+| `vcpkg` | `/usr/local/share/vcpkg` |
+| `kotlin` | `/usr/share/kotlinc` |
+| `powershell` | `/opt/microsoft/powershell/7` |
+
+The pass skips missing or unsafe directories, checks ownership, mounts and
+workspace filesystem identity, and requires a positive `du` estimate. It
+checks identity and the disk-only deficit again before removal. Each probe
+gets at most five seconds. No new probe or removal starts after 90 seconds;
+an in-flight removal may finish within the five-minute capacity step.
+Replanning stops cleanup as soon as the measured deficit closes or another
+gate blocks. Hard links can inflate estimates, so never sum them as gains.
+
+Read `mnt_status` in `resource_samples['swap-plan']` and the `capacity`
+summary, even after activation. Only `eligible`, `short-inodes` and
+`short-bytes` carry verified `mnt_free_bytes` and `mnt_free_inodes` from
+the placement snapshot. For example, `not-mounted` means an ordinary
+directory, `shared` means no independent storage and `identity-changed`
+means the mount changed during probing. A null measurement is unknown.
+
+The optional top-level `reclaim` in both outputs shows workspace free
+`before_bytes`, `after_bytes` and signed `delta_bytes` overall and per item.
+Compare each ID, status and `estimated_bytes` with the actual change, which
+can be zero or negative. `skipped` and `unmeasured` do not prove removal;
+`pending` has no confirmed outcome. A missing final reading gives no delta.
+Check `first_failure` and `exit_code`: a failed removal is `EXTRA-CLEANUP`,
+exit 137 is `KILLED`, and a measured final deficit is `BLOCKED-CAPACITY`.
+
+To establish that the extra pass helped, compare the initial free bytes,
+measured changes and final `swap-plan` requirement and gap for the same
+dispatch. Verify `swap-active`, all four gates below, cleanup and the
+matching build and inspection evidence before accepting `PASS-CI-BUILD`.
+Only `report.json` goes into the uploaded archive.
+
 ## Stage 2B: verify capacity before building
 
 The manual build keeps the Stage 2A initial Soong profile and tests whether

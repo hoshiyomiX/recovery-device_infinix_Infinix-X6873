@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
-from tools.ci.report import public_report, main, load_audit
+from tools.ci.report import capacity_summary, public_report, main, load_audit
 from tools.ci.runner import budget, stage2b_budget
 
 
@@ -275,6 +275,157 @@ class ReportTests(unittest.TestCase):
             free_bytes=(120 if placement=='workspace' else 110)<<30,
             required_workspace_bytes=(110<<30)+(9663684608 if placement=='workspace' else 0))
         self.audit['swap-active'].update(placement=placement,file_bytes=9663684608)
+
+    def test_extra_public_evidence(self):
+        self.supplemental_swap('separate')
+        self.audit['swap-active'].update(separate_free_bytes=1<<30,mnt_status='PRIVATE-SENTINEL')
+        before = 119482998784
+        self.audit['reclaim'] = dict(before_bytes=before,after_bytes=before+12,delta_bytes=999,
+            path='PRIVATE-SENTINEL',items=[dict(id='az-modules',status='removed',estimated_bytes=9<<30,
+            before_bytes=before+15,after_bytes=before+12,delta_bytes=999,log={'PRIVATE-SENTINEL':1})])
+        expected = dict(before_bytes=before,after_bytes=before+12,delta_bytes=12,items=[
+            dict(id='az-modules',status='removed',estimated_bytes=9<<30,before_bytes=before+15,
+                 after_bytes=before+12,delta_bytes=-3)])
+        for blocked in (True,False):
+            with self.subTest(blocked=blocked):
+                run, audit = self.run_info.copy(), self.audit.copy()
+                evidence = dict(mnt_status='short-inodes' if blocked else 'eligible',
+                                mnt_free_bytes=11<<30,mnt_free_inodes=0 if blocked else 2)
+                audit['swap-plan'] = dict(audit['swap-plan'],**evidence)
+                if blocked:
+                    run.update(capacity='failure',sync='skipped',compile='skipped',inspect='skipped')
+                    del audit['swap-active'],audit['before-sync']
+                    audit['capacity-time'] = dict(code=1,seconds=1)
+                    audit['swap-plan'].update(placement='blocked',free_bytes=before+12,
+                        required_workspace_bytes=127775285248,gap_bytes=8292286452,cleanup_required=True)
+                report = public_report(audit,run)
+                row = capacity_summary(audit,'capacity')
+                self.assertEqual(report['reason'],'BLOCKED-CAPACITY' if blocked else None)
+                self.assertEqual(row['gap_bytes'],8292286452 if blocked else 0)
+                self.assertNotIn('PRIVATE-SENTINEL',json.dumps([report,row]))
+                self.assertNotIn('reclaim',report['resource_samples'])
+                for obj in (report['resource_samples']['swap-plan'],row):
+                    self.assertEqual({k:obj.get(k) for k in evidence},evidence)
+                for obj in (report,row):
+                    self.assertEqual(obj.get('reclaim'),expected)
+
+    def test_extra_mnt_only_verified_numbers(self):
+        for status in ('not-needed','workspace-invalid','not-mounted','unsafe-parent','unsupported-mount',
+                       'identity-changed','shared','workspace-backing-unverified','mnt-backing-unverified',
+                       'probe-error','PRIVATE-SENTINEL',{'PRIVATE-SENTINEL':1},['eligible']):
+            with self.subTest(status=status):
+                self.audit['swap-plan'].update(mnt_status=status,mnt_free_bytes=999,mnt_free_inodes=3)
+                plan = public_report(self.audit,self.run_info)['resource_samples']['swap-plan']
+                row = capacity_summary(self.audit,'capacity')
+                for obj in (plan,row):
+                    self.assertEqual(obj.get('mnt_status'),status if isinstance(status,str) and status!='PRIVATE-SENTINEL' else None)
+                    self.assertIsNone(obj.get('mnt_free_bytes'))
+                    self.assertIsNone(obj.get('mnt_free_inodes'))
+        for value in (True,-1,1<<63,'123','PRIVATE-SENTINEL',{'PRIVATE-SENTINEL':1}):
+            self.audit['swap-plan'].update(mnt_status='short-bytes',mnt_free_bytes=value,mnt_free_inodes=value)
+            row = capacity_summary(self.audit,'capacity')
+            self.assertEqual(row.get('mnt_status'),'short-bytes')
+            self.assertIsNone(row.get('mnt_free_bytes'))
+            self.assertIsNone(row.get('mnt_free_inodes'))
+
+    def test_extra_bad_receipts_cannot_hide_compile_failure(self):
+        item = dict(id='julia',status='removed',estimated_bytes=100,before_bytes=4,after_bytes=5)
+        receipt = dict(before_bytes=4,after_bytes=5,items=[item])
+        run = dict(self.run_info,compile='failure',inspect='skipped',swap_cleanup='failure')
+        self.audit.update(phase='soong',reason='EXTRA-CLEANUP')
+        self.audit['compile-time']['code'] = 143
+        cases = [None,[],{},dict(receipt,items={}),dict(receipt,items=[item,item]),
+                 dict(receipt,items=[item]*15),dict(receipt,items=[['PRIVATE-SENTINEL']]),
+                 dict(receipt,before_bytes=True),dict(receipt,after_bytes='PRIVATE-SENTINEL')]
+        for field,value in [('id','PRIVATE-SENTINEL'),('id',{}),('status','deleted'),('status',[]),
+                            ('estimated_bytes',True),('before_bytes',-1),('after_bytes',1<<63),
+                            ('before_bytes','4'),('after_bytes',{'PRIVATE-SENTINEL':1})]:
+            cases.append(dict(receipt,items=[dict(item,**{field:value})]))
+        for bad in cases:
+            with self.subTest(bad=bad):
+                audit = dict(self.audit,reclaim=bad)
+                report = public_report(audit,run)
+                row = capacity_summary(audit,'capacity')
+                self.assertEqual((report['first_failure'],report['reason'],report['exit_code']),('compile','COMPILE',143))
+                self.assertIsNone(report.get('reclaim'))
+                self.assertIsNone(row.get('reclaim'))
+                self.assertNotIn('PRIVATE-SENTINEL',json.dumps([report,row]))
+
+    def test_extra_partial_measurements(self):
+        skipped = dict(id='az-modules',status='skipped',estimated_bytes=None,before_bytes=None,after_bytes=None)
+        unmeasured = dict(skipped,id='julia',status='unmeasured')
+        failed = dict(id='azure',status='failed',estimated_bytes=100,before_bytes=4,after_bytes=5)
+        self.audit['reclaim'] = dict(before_bytes=6,after_bytes=5,items=[skipped,unmeasured,failed])
+        row = capacity_summary(self.audit,'capacity')
+        self.assertIsInstance(row.get('reclaim'),dict)
+        self.assertEqual(row['reclaim']['delta_bytes'],-1)
+        self.assertEqual([i['delta_bytes'] for i in row['reclaim']['items']],[None,None,1])
+
+    def test_extra_contradictory_receipt_is_ignored(self):
+        from tools.ci.report import public_reclaim
+        removed = dict(id='azure',status='removed',estimated_bytes=9,before_bytes=10,after_bytes=12)
+        pending = dict(removed,id='julia',status='pending',after_bytes=None)
+        for items in ([pending,removed],[dict(pending,status='failed'),removed],
+                      [dict(pending,status='unmeasured',estimated_bytes=None)],
+                      [dict(pending,status='skipped',estimated_bytes=0)]):
+            with self.subTest(items=items):
+                self.assertIsNone(public_reclaim(dict(before_bytes=10,after_bytes=12,items=items)))
+
+    def test_extra_duplicate_keys_do_not_erase_failure_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'swap-failed.json').write_text('{"ok":false,"ok":false}')
+            (root/'reclaim.json').write_text('{"items":[],"before_bytes":1,"after_bytes":2,"after_bytes":3}')
+            audit = dict(self.audit,**load_audit(root))
+            report = public_report(audit,self.run_info)
+            self.assertEqual(report['result'],'MISSING-EVIDENCE')
+            self.assertIsNone(report.get('reclaim'))
+
+    def test_extra_failure_without_final_sample(self):
+        run = dict(self.run_info,capacity='failure',sync='skipped',compile='skipped',inspect='skipped')
+        del self.audit['swap-plan'],self.audit['swap-active'],self.audit['before-sync']
+        for status,code,reason in [('pending',137,'KILLED'),('failed',1,'EXTRA-CLEANUP'),
+                                   ('removed',1,'MISSING-EVIDENCE')]:
+            with self.subTest(status=status):
+                item = dict(id='azure',status=status,estimated_bytes=20,before_bytes=30,after_bytes=None,
+                            error='PRIVATE-SENTINEL')
+                self.audit.update(reason='MISSING-EVIDENCE' if status=='removed' else 'EXTRA-CLEANUP',
+                                  reclaim=dict(before_bytes=10,after_bytes=10 if status=='pending' else None,items=[item]))
+                self.audit['capacity-time']['code'] = code
+                report = public_report(self.audit,run)
+                self.assertEqual((report['first_failure'],report['exit_code'],report['reason']),('capacity',code,reason))
+                for obj in (report,capacity_summary(self.audit,'capacity')):
+                    self.assertIsInstance(obj.get('reclaim'),dict)
+                    receipt = obj['reclaim']
+                    self.assertEqual(receipt['items'][0]['status'],status)
+                    self.assertIsNone(receipt['items'][0]['delta_bytes'])
+                    self.assertIsNone(receipt['delta_bytes'])
+                    self.assertNotIn('PRIVATE-SENTINEL',json.dumps(obj))
+
+    def test_extra_corrupt_json_preserves_cleanup_reason(self):
+        run = dict(self.run_info,capacity='failure',sync='skipped',compile='skipped',inspect='skipped')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'reason').write_text('EXTRA-CLEANUP\n')
+            (root/'capacity-time.json').write_text('{"code":1,"seconds":1}')
+            (root/'swap-plan.json').write_text('{"mnt_status":"PRIVATE-SENTINEL"')
+            for raw in (b'{"PRIVATE-SENTINEL":',b'["PRIVATE-SENTINEL"]',b'['*2000+b']'*2000,
+                        b'{"items":[],"before_bytes":1,"after_bytes":2,"after_bytes":3}',
+                        b'{"items":[],"before_bytes":1,"after_bytes":2}'+b' '*(1<<20)):
+                (root/'reclaim.json').write_bytes(raw)
+                audit = load_audit(root)
+                self.assertNotIn('reclaim',audit)
+                report = public_report(audit,run)
+                self.assertEqual((report['reason'],report['exit_code']),('EXTRA-CLEANUP',1))
+                self.assertNotIn('PRIVATE-SENTINEL',json.dumps([report,capacity_summary(audit,'capacity')]))
+
+    def test_extra_evidence_cannot_replace_gates(self):
+        self.audit['swap-plan'].update(mnt_status='not-needed')
+        self.audit['reclaim'] = dict(before_bytes=0,after_bytes=9<<30,items=[])
+        for name in ('before-setup','before-sync','after-sync','before-soong','swap-plan','swap-active'):
+            audit = self.audit.copy()
+            del audit[name]
+            self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE',name)
 
     def test_activation_reserve_by_placement(self):
         for placement in ('existing','workspace','separate'):
