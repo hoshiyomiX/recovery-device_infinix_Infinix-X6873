@@ -296,12 +296,14 @@ def _location(sample):
 def _check_mounts(root, state):
     if _run_identity(root) != state['run']:
         raise ValueError('changed run identity')
-    work, other = storage_samples(root, PROC)
+    work, other = _measurement(storage_samples, root, PROC)
     parent = other if state['placement'] == 'separate' else work
-    if not work or not parent:
-        raise CapacityEvidenceError('missing storage measurement')
+    for volume in (work, parent):
+        if not isinstance(volume, dict) or not all(_count(volume.get(k)) for k in
+                ('device', 'inode', 'mount_id', 'free_bytes', 'free_inodes')):
+            raise CapacityEvidenceError('missing storage measurement')
     if _location(work) != state['work'] or _location(parent) != state['parent']:
-        raise ValueError('changed storage')
+        raise CapacityEvidenceError('changed storage')
     return work, other
 
 
@@ -333,6 +335,34 @@ def _check_file(root, state, *, root_owned=False):
     return path
 
 
+def _failed_measurement(root, name, sample):
+    # Rollback may restore free space or change the swap total. Never publish
+    # a successful activation receipt for an earlier failed checkpoint.
+    try:
+        _write(root/'audit'/(name+'.json'), dict(sample, ok=False))
+    except OSError as error:
+        raise CapacityEvidenceError('missing failure receipt') from error
+    raise CapacityEvidenceError('insufficient capacity')
+
+
+def _check_allocation(root, state, before, checkpoint):
+    work, other = _check_mounts(root, state)
+    memory = _measurement(runner.memory_sample, PROC, CGROUP)
+    placement, size = state['placement'], state['file_bytes']
+    if (memory['swap_bytes'] != sum(n for _,n in before.values())
+            or extra_file_bytes(memory['swap_bytes'], os.sysconf('SC_PAGE_SIZE')) != size):
+        raise CapacityEvidenceError('changed initial swap total')
+    limits = runner.allocation_limits(placement, size, checkpoint, memory['swap_max_bytes'])
+    sample = dict(memory, placement=placement, file_bytes=size, checkpoint=checkpoint, limits=limits,
+                  free_bytes=work['free_bytes'], free_inodes=work['free_inodes'])
+    if placement == 'separate':
+        sample.update(separate_free_bytes=other['free_bytes'], separate_free_inodes=other['free_inodes'])
+    if runner.allocation_gap(sample, limits):
+        _failed_measurement(root, 'swap-preallocation-failed', sample)
+    if checkpoint == 'before-directory' and runner.plan_capacity(work, other, memory)['placement'] != placement:
+        raise CapacityEvidenceError('changed swap placement')
+
+
 def _allocate(root, state, before):
     path = _path(root, state)
     separate = state['placement'] == 'separate'
@@ -342,12 +372,9 @@ def _allocate(root, state, before):
     if separate:
         for tool in ('mkdir', 'chown', 'rmdir'):
             _trusted('/usr/bin/'+tool)
-    work, other = _check_mounts(root, state)
-    plan = runner.plan_capacity(work, other, _measurement(runner.memory_sample, PROC, CGROUP))
-    # Plan and state already exist; reserve the active record and both shared inodes.
-    if (plan['placement'] != state['placement'] or plan['file_bytes'] != state['file_bytes']
-            or work['free_inodes'] < 1000001+(0 if separate else 2) or str(path) in before):
-        raise ValueError('changed swap plan')
+    if str(path) in before:
+        raise ValueError('swap path already active')
+    _check_allocation(root, state, before, 'before-directory')
     if separate:
         _sudo('/usr/bin/mkdir', '-m', '0700', '--', str(path.parent))
     else:
@@ -361,11 +388,7 @@ def _allocate(root, state, before):
         state['phase'] = 'directory'
         _write(record, state, replace=True)
     _check_file(root, state)
-    work, other = _check_mounts(root, state)
-    if (work['free_inodes'] < 1000001+(0 if separate else 1)
-            or work['free_bytes'] < plan['required_workspace_bytes']
-            or separate and (other['free_inodes'] < 1 or other['free_bytes'] < G+state['file_bytes'])):
-        raise ValueError('insufficient space for file')
+    _check_allocation(root, state, before, 'before-file')
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     try:
         st = os.fstat(fd)
@@ -403,13 +426,7 @@ def _verify(root, state, before):
     if state['placement'] == 'separate':
         sample['separate_free_bytes'] = other['free_bytes']
     if runner.verification_gap(sample):
-        # Rollback can restore the original free space and swap total. Persist
-        # the failed checkpoint first, without creating any active receipt.
-        try:
-            _write(root/'audit/swap-failed.json', dict(sample, ok=False))
-        except OSError as error:
-            raise CapacityEvidenceError('missing failure receipt') from error
-        raise CapacityEvidenceError('insufficient active capacity')
+        _failed_measurement(root, 'swap-failed', sample)
     if size and (state['phase'] != 'armed' or _read(root/'audit/swap-state.json') != state):
         raise ValueError('changed swap ownership')
     return dict(sample, ok=True)

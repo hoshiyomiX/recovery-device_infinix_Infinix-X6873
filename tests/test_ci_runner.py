@@ -407,3 +407,38 @@ python3() {
                     self.assertFalse((audit/'jobs').exists())
                 else:
                     self.assertEqual(json.loads(result.stdout)['gap_bytes'],1 if probe==1 else None)
+
+    def test_private_signal_diagnostics(self):
+        import shutil
+        path, bash, python = os.environ['PATH'], shutil.which('bash'), shutil.which('python3')
+        for stage, victim in [('capacity','runner'),('sync','sync'),('sync','runner'),('capacity','report')]:
+            with self.subTest(stage=stage,victim=victim):
+                root = self.hosted_root()
+                audit = root/'audit'
+                (root/'bin').mkdir()
+                fake = root/'bin/bash'
+                fake.write_text(f'#!{bash}\n'+('kill -KILL "$$"' if victim=='sync' else 'exit 0')+'\n')
+                fake.chmod(0o700)
+                # Use an external executable: a shell function would itself
+                # surround its child with the command-local redirections.
+                shim = root/'python3'
+                shim.write_text(f'''#!{bash}
+if [[ $2 == tools/ci/{victim}.py ]]; then kill -KILL "$$"; fi
+if [[ $2 == tools/ci/runner.py ]]; then echo 3; exit 0; fi
+exec "{python}" "$@"
+''')
+                shim.chmod(0o700)
+                stub = root/'noble.sh'
+                stub.write_text('grep() { [[ $* == "-qx VERSION_CODENAME=noble /etc/os-release" ]]; }\ncut() { echo 42; }\n')
+                env = dict(os.environ,**self.dispatch(),PATH=str(root)+':'+path,USER='runner',
+                           BASH_ENV=str(stub),GITHUB_WORKSPACE=str(root))
+                result = subprocess.run([bash,'tools/ci/run.sh',stage],env=env,capture_output=True,text=True,timeout=8)
+                self.assertEqual(result.stderr,'')
+                self.assertEqual(result.returncode,137)
+                self.assertEqual(json.loads((audit/(stage+'-time.json')).read_text())['code'],137)
+                if victim=='runner':
+                    self.assertEqual(json.loads(result.stdout)['checkpoint'],'capacity' if stage=='capacity' else 'after-sync')
+                    if stage=='sync':
+                        self.assertEqual((audit/'reason').read_text(),'AFTER-SYNC\n')
+                else:
+                    self.assertEqual(result.stdout,'')

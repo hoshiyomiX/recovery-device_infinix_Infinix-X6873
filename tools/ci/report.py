@@ -7,9 +7,11 @@ import re
 import sys
 
 if __package__:
-    from .runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap, verification_gap
+    from .runner import (allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
+                        stage2b_budget, swap, verification_gap)
 else:
-    from runner import budget, cleaner_ok, preallocation_gap, stage2b_budget, swap, verification_gap
+    from runner import (allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
+                        stage2b_budget, swap, verification_gap)
 
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect','swap_cleanup')
 CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
@@ -19,7 +21,9 @@ CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt'
 TEXT_FIELDS = ('phase','reason','checkpoint')
 GRAPH_TARGETS = ('vendorbootimage','adbd','host_init_verifier','checkvintf','assemble_vintf')
 PHASES = ('source','preflight','patch','lunch','capacity','soong','host-tools','graph','mka','postcheck')
-SAMPLES = ('before-setup','before-cleaner','swap-plan','swap-failed','swap-active','before-sync','after-sync','before-soong','after-build')
+PREALLOCATION_FAILURE = 'swap-preallocation-failed'
+SAMPLES = ('before-setup','before-cleaner','swap-plan',PREALLOCATION_FAILURE,'swap-failed','swap-active',
+           'before-sync','after-sync','before-soong','after-build')
 MEASUREMENTS = ('ram_bytes','free_bytes','free_inodes','swap_bytes','available_bytes','swap_free_bytes','effective_swap_bytes')
 LIMITS = ('memory_max_bytes','swap_max_bytes')
 OPTIONAL = ('memory_current_bytes','swap_current_bytes','ram_headroom_bytes','swap_headroom_bytes')
@@ -62,26 +66,55 @@ def valid_gate(sample: object, name: str) -> bool:
             and sample.get('limits')==expected['limits'])
 
 
-def valid_swap(audit):
-    plan, active = audit.get('swap-plan'), audit.get('swap-active')
-    if 'swap-failed' in audit:
-        return False
-    if not (measured(plan,plan=True) and measured(active) and active.get('ok') is True
-            and all(number(plan.get(k)) is not None for k in PLAN)
+def valid_plan(plan):
+    if not (measured(plan,plan=True) and all(number(plan.get(k)) is not None for k in PLAN)
             and plan.get('cleanup_required') is False and plan['gap_bytes']==0 and not preallocation_gap(plan)
-            and plan.get('placement') in PLACEMENTS and plan['placement']==active.get('placement')
-            and (active['placement']!='separate' or number(active.get('separate_free_bytes')) is not None)
-            and not verification_gap(active)):
+            and plan.get('placement') in PLACEMENTS):
         return False
     try:
         size = swap.extra_file_bytes(plan['swap_bytes'],plan['page_bytes'])
     except ValueError:
         return False
     required = swap.BEFORE_SYNC + (size if plan['placement']=='workspace' else 0)
-    total = plan['swap_bytes'] + (size-plan['page_bytes'] if size else 0)
     return (plan['required_workspace_bytes']==required and (size==0)==(plan['placement']=='existing')
-            and plan['file_bytes']==number(active.get('file_bytes'))==size
-            and all(audit[name]['swap_bytes']==total for name in ('swap-active','before-sync','after-sync','before-soong')))
+            and plan['file_bytes']==size)
+
+
+def valid_swap(audit):
+    plan, active = audit.get('swap-plan'), audit.get('swap-active')
+    if 'swap-failed' in audit or PREALLOCATION_FAILURE in audit:
+        return False
+    if not (valid_plan(plan) and measured(active) and active.get('ok') is True
+            and plan['placement']==active.get('placement') and plan['file_bytes']==number(active.get('file_bytes'))
+            and (active['placement']!='separate' or number(active.get('separate_free_bytes')) is not None)
+            and not verification_gap(active)):
+        return False
+    size = plan['file_bytes']
+    total = plan['swap_bytes'] + (size-plan['page_bytes'] if size else 0)
+    return all(audit[name]['swap_bytes']==total for name in ('swap-active','before-sync','after-sync','before-soong'))
+
+
+def failed_allocation(audit):
+    plan, sample = audit.get('swap-plan'), audit.get(PREALLOCATION_FAILURE)
+    if (not sample or any(k in audit for k in ('swap-active','swap-failed','before-sync')) or not valid_plan(plan)
+            or not measured(sample,plan=True) or sample.get('ok') is not False
+            or plan['placement'] not in ('workspace','separate') or sample.get('placement')!=plan['placement']
+            or number(sample.get('file_bytes'))!=plan['file_bytes'] or sample['swap_bytes']!=plan['swap_bytes']
+            or sample.get('checkpoint') not in ('before-directory','before-file')):
+        return None
+    limits = allocation_limits(plan['placement'],plan['file_bytes'],sample['checkpoint'],sample['swap_max_bytes'])
+    if (sample.get('limits')!=limits or any(number(sample['limits'][k]) is None or number(sample.get(k)) is None
+                                           for k in limits)):
+        return None
+    gap = allocation_gap(sample,limits)
+    if not gap:
+        return None
+    clean = public_sample(PREALLOCATION_FAILURE,sample)
+    clean.update(placement=plan['placement'],file_bytes=plan['file_bytes'],checkpoint=sample['checkpoint'],
+                 limits=limits,gap=gap)
+    if plan['placement']=='separate':
+        clean.update(separate_free_bytes=sample['separate_free_bytes'],separate_free_inodes=sample['separate_free_inodes'])
+    return clean
 
 
 def public_sample(name,sample):
@@ -109,25 +142,34 @@ def capacity_summary(audit,checkpoint):
     active = public_sample('swap-active',audit.get('swap-active',{}))
     name = 'before-sync' if checkpoint=='capacity' else 'after-sync'
     sample = public_sample(name,audit.get(name,{}))
-    if checkpoint=='capacity' and name not in audit:
+    preallocation = checkpoint=='capacity' and PREALLOCATION_FAILURE in audit
+    if preallocation:
+        sample = failed_allocation(audit) or public_sample(name,{})
+    elif checkpoint=='capacity' and name not in audit:
         if 'swap-failed' in audit:
             sample = public_sample('swap-failed',audit['swap-failed'])
         elif 'swap-active' in audit:
             sample = active
-        elif audit.get('reason')!='MISSING-EVIDENCE':
+        elif plan['placement']=='blocked':
             sample = plan
     row = {key:sample[key] for key in MEASUREMENTS+LIMITS+OPTIONAL+('cpu',)}
     gap = sample['gap'].get('free_bytes',sample.get('gap_bytes',0))
     separate = sample.get('separate_free_bytes')
+    separate_inodes = sample.get('separate_free_inodes')
+    swap_gap = None
+    if sample['effective_swap_bytes'] is not None:
+        # Before allocation, the planned supplemental file is not a shortfall.
+        swap_gap = (sample['gap'].get('swap_max_bytes',0) if preallocation
+                    else max(0,swap.TARGET-sample['effective_swap_bytes']))
     return dict(row,checkpoint=checkpoint,placement=active['placement'] or plan['placement'],
                 file_bytes=active.get('file_bytes',plan.get('file_bytes')),
                 gap_bytes=gap if sample['free_bytes'] is not None else None,
-                separate_free_bytes=separate,
+                separate_free_bytes=separate,separate_free_inodes=separate_inodes,
+                separate_inode_gap=sample['gap'].get('separate_free_inodes',0) if separate_inodes is not None else None,
                 separate_gap_bytes=sample['gap'].get('separate_free_bytes',0) if separate is not None else None,
                 inode_gap=sample['gap'].get('free_inodes',0) if sample['free_inodes'] is not None else None,
                 ram_gap_bytes=sample['gap'].get('ram_bytes',0) if sample['ram_bytes'] is not None else None,
-                swap_gap_bytes=max(0,swap.TARGET-sample['effective_swap_bytes'])
-                if sample['effective_swap_bytes'] is not None else None)
+                swap_gap_bytes=swap_gap)
 
 
 def soong_errors(raw):
@@ -176,6 +218,11 @@ def public_report(audit, run):
         return report
     report.update(device_sha=sha,run_id=run['run_id'],attempt='1')
     for name in SAMPLES:
+        if name==PREALLOCATION_FAILURE:
+            failed = failed_allocation(audit)
+            if failed:
+                report['resource_samples'][name] = failed
+            continue
         sample = audit.get(name,{})
         if not isinstance(sample,dict) or not sample:
             continue
@@ -229,8 +276,9 @@ def public_report(audit, run):
                     reason = 'SWAP-SETUP' if stage=='capacity' and audit.get('reason')=='SWAP-SETUP' else 'MISSING-EVIDENCE'
                 if stage=='capacity':
                     plan = report['resource_samples'].get('swap-plan',{})
-                    if 'swap-failed' in audit:
-                        failed = report['resource_samples'].get('swap-failed',{})
+                    if PREALLOCATION_FAILURE in audit or 'swap-failed' in audit:
+                        key = PREALLOCATION_FAILURE if PREALLOCATION_FAILURE in audit else 'swap-failed'
+                        failed = report['resource_samples'].get(key,{})
                         reason = 'BLOCKED-CAPACITY' if failed.get('gap') else 'MISSING-EVIDENCE'
                     elif plan.get('placement')=='blocked':
                         reason = 'BLOCKED-CAPACITY' if plan['gap'] else 'MISSING-EVIDENCE'

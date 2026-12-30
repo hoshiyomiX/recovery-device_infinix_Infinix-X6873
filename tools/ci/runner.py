@@ -203,6 +203,27 @@ def preallocation_gap(plan):
     return {k:v-plan[k] for k,v in limits.items() if type(plan[k]) is int and plan[k]<v}
 
 
+def allocation_limits(placement, size, checkpoint, swap_limit):
+    # Plan and state are durable. Still reserve the active receipt on the
+    # workspace, and only the objects yet to be created on the chosen volume.
+    pending = {'before-directory':2, 'before-file':1}[checkpoint]
+    limits = dict(free_bytes=swap.BEFORE_SYNC, free_inodes=1000001, ram_bytes=swap.TARGET)
+    if placement=='workspace':
+        limits['free_bytes'] += size
+        limits['free_inodes'] += pending
+    elif placement=='separate':
+        limits.update(separate_free_bytes=size+swap.G, separate_free_inodes=pending)
+    else:
+        raise ValueError('invalid allocation placement')
+    if type(swap_limit) is int:
+        limits['swap_max_bytes'] = swap.TARGET
+    return limits
+
+
+def allocation_gap(sample, limits):
+    return {k:v-sample[k] for k,v in limits.items() if sample[k]<v}
+
+
 def allocation_sample(root):
     sample = measure(root)
     work, other = swap.storage_samples(root)

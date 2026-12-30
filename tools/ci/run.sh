@@ -35,24 +35,29 @@ finish() {
     exit "$rc"
 }
 trap 'finish "$1"' EXIT
-# Redirect each private command directly. Never pass a duplicate of the
-# Actions log descriptor through env -i into sync or the build.
 if [[ $1 == capacity || $1 == sync ]]; then
-    log=$audit/$1.log
+    # Bash reports a signalled child after restoring command-local redirects.
+    # Keep stderr private throughout, including log setup and serialization.
+    exec 2>/dev/null
+    exec 2>"$audit/$1.log"
     rc=0
-    if [[ $1 == capacity ]]; then
-        checkpoint=capacity
-        python3 -B tools/ci/runner.py "$work" --phase build --sample before-sync > "$log" 2>&1 || rc=$?
-    else
-        checkpoint=after-sync
-        "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA" > "$log" 2>&1
-        python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" 2>> "$log" || {
-            rc=$?
-            echo AFTER-SYNC > "$audit/reason" || :
-        }
-    fi
-    python3 -B tools/ci/report.py --summary "$audit" "$checkpoint" 2>> "$log" || {
-        if ((rc == 0)); then rc=1; fi
+    {
+        if [[ $1 == capacity ]]; then
+            checkpoint=capacity
+            python3 -B tools/ci/runner.py "$work" --phase build --sample before-sync || rc=$?
+        else
+            checkpoint=after-sync
+            "${clean[@]}" bash tools/ci/sync.sh "$work" "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+            python3 -B tools/ci/runner.py "$work" --phase post-sync --sample after-sync > "$audit/jobs" || {
+                rc=$?
+                echo AFTER-SYNC > "$audit/reason" || :
+            }
+        fi
+    } >&2
+    # Only the allowlisted serializer inherits public stdout.
+    python3 -B tools/ci/report.py --summary "$audit" "$checkpoint" || {
+        summary_rc=$?
+        if ((rc == 0)); then rc=$summary_rc; fi
     }
     exit "$rc"
 fi

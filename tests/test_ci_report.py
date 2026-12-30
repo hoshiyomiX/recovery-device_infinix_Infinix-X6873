@@ -364,3 +364,44 @@ class ReportTests(unittest.TestCase):
         failed.update(free_bytes=True,gap={'free_bytes':4096})
         self.assertEqual(public_report(audit,run)['reason'],'MISSING-EVIDENCE')
         self.assertIsNone(capacity_summary(audit,'capacity')['gap_bytes'])
+
+    def test_preallocation_failure_must_match_the_plan(self):
+        from tools.ci.report import capacity_summary
+        self.supplemental_swap('separate')
+        name = 'swap-preallocation-failed'
+        limits = dict(free_bytes=110<<30,free_inodes=1000001,ram_bytes=12<<30,
+                      separate_free_bytes=(1<<30)+9663684608,separate_free_inodes=1)
+        failed = dict(self.audit['swap-plan'],ok=False,checkpoint='before-file',limits=limits,separate_free_inodes=1,
+                      separate_free_bytes=(1<<30)+9663684608-41,path='/PRIVATE',gap={'PRIVATE':12})
+        self.audit['swap-active']['separate_free_bytes'] = 1<<30
+        audit = {**self.audit,name:failed}
+        with self.subTest(contradictory=True):
+            self.assertEqual(public_report(audit,self.run_info)['result'],'MISSING-EVIDENCE')
+        del audit['swap-active'],audit['before-sync']
+        run = dict(self.run_info,capacity='failure',swap_cleanup='failure')
+        with self.subTest(valid=True):
+            r = public_report(audit,run)
+            self.assertEqual(r['reason'],'BLOCKED-CAPACITY')
+            self.assertEqual(r['resource_samples'][name]['gap'],{'separate_free_bytes':41})
+            self.assertNotIn('PRIVATE',json.dumps(r))
+        with self.subTest(missing=True):
+            without = audit.copy()
+            del without[name]
+            self.assertIsNone(capacity_summary(without,'capacity')['gap_bytes'])
+        for change in [dict(placement='workspace'),dict(file_bytes=4096),dict(checkpoint='PRIVATE'),
+                       dict(limits=None),dict(limits=dict(limits,separate_free_inodes=True)),
+                       dict(limits=dict(limits,free_bytes=1)),dict(checkpoint='before-directory'),
+                       dict(separate_free_bytes=True),dict(separate_free_inodes=None),dict(ok=True),
+                       dict(free_bytes=-1),dict(swap_bytes=0),dict(separate_free_bytes=1<<40)]:
+            with self.subTest(change=change):
+                audit[name] = dict(failed,**change)
+                report = public_report(audit,run)
+                row = capacity_summary(audit,'capacity')
+                self.assertEqual(report['reason'],'MISSING-EVIDENCE')
+                self.assertIsNone(row['gap_bytes'])
+                self.assertIsNone(row['separate_gap_bytes'])
+                self.assertNotIn('PRIVATE',json.dumps([report,row]))
+        audit[name] = failed
+        del audit['swap-plan']
+        self.assertEqual(public_report(audit,run)['reason'],'MISSING-EVIDENCE')
+        self.assertIsNone(capacity_summary(audit,'capacity')['separate_gap_bytes'])

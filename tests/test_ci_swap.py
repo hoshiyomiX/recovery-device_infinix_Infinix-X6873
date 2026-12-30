@@ -385,7 +385,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(self.directory.exists())
         self.assertIn('/dev/sda2', self.swaps.read_text())
 
-    def test_root_owned_parent(self):
+    def root_owned_parent(self):
         self.separate = True
         real = Path.lstat
 
@@ -397,7 +397,10 @@ class LifecycleTests(unittest.TestCase):
                 return os.stat_result(fields)
             return st
 
-        with patch.object(Path, 'lstat', inspect):
+        return patch.object(Path, 'lstat', inspect)
+
+    def test_root_owned_parent(self):
+        with self.root_owned_parent():
             self.assertEqual(self.cli(), 0)
             self.assertEqual(self.record('swap-active')['placement'], 'separate')
             self.assertEqual(self.cli('cleanup'), 0)
@@ -670,21 +673,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotEqual(self.cli('cleanup'),0)
 
     def test_separate_volume_verification_gap(self):
-        self.separate = True
-        real = Path.lstat
-        def inspect(path, **kwargs):
-            st = real(path, **kwargs)
-            if path == self.directory and 'chown' not in self.ops:
-                fields = list(st)
-                fields[stat.ST_UID] = 0
-                return os.stat_result(fields)
-            return st
         def changed(root,*args):
             work,other = self.storage(root)
             if 'swapon' in self.ops:
                 other['free_bytes'] = G-41
             return work,other
-        with patch.object(Path,'lstat',inspect), patch.object(swap,'storage_samples',side_effect=changed):
+        with self.root_owned_parent(), patch.object(swap,'storage_samples',side_effect=changed):
             samples,row = self.failed_capacity('BLOCKED-CAPACITY')
         self.assertEqual(samples['swap-failed']['gap'],{'separate_free_bytes':41})
         self.assertEqual((row['separate_free_bytes'],row['separate_gap_bytes']),(G-41,41))
@@ -716,3 +710,107 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('swap-failed',samples)
         self.assertIsNone(row['gap_bytes'])
         self.assertIn('swapoff',self.ops)
+
+    def preallocation_loss(self,separate,after_directory,*,inode_only=False):
+        if separate:
+            self.enterContext(self.root_owned_parent())
+        self.space = 110*G+(0 if separate else self.size)
+        def changed(root,*args):
+            work,other = self.storage(root)
+            if (self.audit/'swap-state.json').exists() and (not after_directory or self.directory.exists()):
+                volume = other if separate else work
+                if not inode_only:
+                    volume['free_bytes'] -= 4096
+                if inode_only:
+                    volume['free_inodes'] = (0 if separate else 1000001)+int(not after_directory)
+            return work,other
+        with (patch.object(swap,'storage_samples',side_effect=changed),
+              patch.object(os,'posix_fallocate',create=True) as allocate):
+            samples,row = self.failed_capacity('BLOCKED-CAPACITY')
+        allocate.assert_not_called()
+        self.assertNotIn('mkswap',self.ops)
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(samples['swap-plan']['gap'],{})
+        self.assertNotIn('swap-failed',samples)
+        name = 'swap-preallocation-failed'
+        self.assertIs(self.record(name)['ok'],False)
+        failed = samples[name]
+        self.assertEqual(failed['checkpoint'],'before-file' if after_directory else 'before-directory')
+        self.assertEqual(failed['placement'],'separate' if separate else 'workspace')
+        prefix = 'separate_' if separate else ''
+        if inode_only:
+            self.assertEqual(failed['gap'],{prefix+'free_inodes':1})
+            self.assertEqual(row[prefix+'inode_gap'],1)
+        else:
+            self.assertEqual(failed['gap'],{prefix+'free_bytes':4096})
+            self.assertEqual(row[prefix+'gap_bytes'],4096)
+            self.assertEqual(row[prefix+'free_bytes'],(G if separate else 110*G)+self.size-4096)
+        self.assertEqual(row['swap_gap_bytes'],0)
+        if separate:
+            self.assertEqual(row['gap_bytes'],0)
+            self.assertEqual(self.ops,['authorize','mkdir','chown','rmdir'] if after_directory else ['authorize'])
+
+    def test_workspace_loss_after_audit_writes(self):
+        self.preallocation_loss(False,False)
+
+    def test_workspace_loss_after_directory(self):
+        self.preallocation_loss(False,True)
+
+    def test_separate_loss_after_audit_writes(self):
+        self.preallocation_loss(True,False)
+
+    def test_separate_loss_after_directory(self):
+        self.preallocation_loss(True,True)
+
+    def test_workspace_inode_loss_before_directory(self):
+        self.preallocation_loss(False,False,inode_only=True)
+
+    def test_workspace_inode_loss_before_file(self):
+        self.preallocation_loss(False,True,inode_only=True)
+
+    def test_separate_inode_loss_before_directory(self):
+        self.preallocation_loss(True,False,inode_only=True)
+
+    def test_separate_inode_loss_before_file(self):
+        self.preallocation_loss(True,True,inode_only=True)
+
+    def test_unavailable_preallocation_volume(self):
+        self.separate = True
+        def missing(root,*args):
+            work,other = self.storage(root)
+            return work,None if (self.audit/'swap-state.json').exists() else other
+        with patch.object(swap,'storage_samples',side_effect=missing):
+            samples,row = self.failed_capacity('MISSING-EVIDENCE')
+        self.assertNotIn('swap-preallocation-failed',samples)
+        self.assertIsNone(row['gap_bytes'])
+
+    def test_fallocate_error_is_not_a_measured_deficit(self):
+        with patch.object(os,'posix_fallocate',side_effect=OSError(),create=True):
+            samples,_ = self.failed_capacity('SWAP-SETUP')
+        self.assertNotIn('swap-preallocation-failed',samples)
+
+    def test_incomplete_mount_record_never_authorizes_cleanup(self):
+        self.assertEqual(self.cli(),0)
+        state = self.record('swap-state')
+        del state['work']['inode']
+        (self.audit/'swap-state.json').write_text(json.dumps(state))
+        self.assertNotEqual(self.cli('cleanup'),0)
+        self.assertNotIn('swapoff',self.ops)
+        self.assertTrue(self.file.exists())
+
+    def test_separate_workspace_and_volume_reserves_before_file(self):
+        def changed(root,*args):
+            work,other = self.storage(root)
+            if 'chown' in self.ops:
+                work.update(free_bytes=110*G-3,free_inodes=1000000)
+                other.update(free_bytes=self.size+G-17,free_inodes=0)
+                (self.cg/'memory.max').write_text(str(12*G-5))
+                (self.cg/'memory.swap.max').write_text(str(12*G-9))
+            return work,other
+        with self.root_owned_parent(), patch.object(swap,'storage_samples',side_effect=changed):
+            samples,row = self.failed_capacity('BLOCKED-CAPACITY')
+        self.assertEqual(samples['swap-preallocation-failed']['gap'],dict(free_bytes=3,free_inodes=1,
+                         separate_free_bytes=17,separate_free_inodes=1,ram_bytes=5,swap_max_bytes=9))
+        self.assertEqual((row['gap_bytes'],row['separate_gap_bytes'],row['ram_gap_bytes'],row['swap_gap_bytes']),
+                         (3,17,5,9))
+        self.assertEqual(self.ops,['authorize','mkdir','chown','rmdir'])
