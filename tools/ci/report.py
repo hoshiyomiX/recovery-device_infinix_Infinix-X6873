@@ -147,11 +147,14 @@ def public_reclaim(raw: object) -> dict | None:
         if status in ('pending','failed','removed'):
             if not estimate or start is None or (status=='pending' and end is not None):
                 return None
-            if (status!='removed' or end is None) and index!=len(raw['items'])-1:
+            terminal = index==len(raw['items'])-1
+            if (status!='removed' or end is None) and not terminal:
                 return None
             if end is None:
                 # In particular, pending journals still hold the previous measurement.
                 after = None
+            elif terminal and end!=after:
+                return None
         elif end is not None or estimate==0:
             return None
         elif status=='unmeasured' and (estimate is not None or start is not None):

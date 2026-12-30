@@ -361,6 +361,23 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(row['reclaim']['delta_bytes'],-1)
         self.assertEqual([i['delta_bytes'] for i in row['reclaim']['items']],[None,None,1])
 
+    def test_extra_terminal_measurement_must_match_receipt(self):
+        for status in ('failed','removed'):
+            item = dict(id='azure',status=status,estimated_bytes=9,before_bytes=10,after_bytes=5)
+            self.audit['reclaim'] = dict(before_bytes=10,after_bytes=100,items=[item])
+            with self.subTest(status=status,output='report'):
+                self.assertIsNone(public_report(self.audit,self.run_info)['reclaim'])
+            with self.subTest(status=status,output='capacity'):
+                self.assertIsNone(capacity_summary(self.audit,'capacity')['reclaim'])
+
+    def test_extra_nonterminal_measurement_can_differ(self):
+        first = dict(id='julia',status='removed',estimated_bytes=9,before_bytes=10,after_bytes=12)
+        last = dict(id='azure',status='failed',estimated_bytes=9,before_bytes=11,after_bytes=5)
+        self.audit['reclaim'] = dict(before_bytes=10,after_bytes=5,items=[first,last])
+        for output in (public_report(self.audit,self.run_info),capacity_summary(self.audit,'capacity')):
+            self.assertEqual(output['reclaim']['delta_bytes'],-5)
+            self.assertEqual([item['delta_bytes'] for item in output['reclaim']['items']],[2,-6])
+
     def test_extra_contradictory_receipt_is_ignored(self):
         from tools.ci.report import public_reclaim
         removed = dict(id='azure',status='removed',estimated_bytes=9,before_bytes=10,after_bytes=12)
