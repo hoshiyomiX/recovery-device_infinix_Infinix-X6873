@@ -1,4 +1,5 @@
 import os
+import stat
 import subprocess
 import unittest
 import tempfile
@@ -120,6 +121,181 @@ class Stage2BCapacityTests(unittest.TestCase):
                 result = runner.stage2b_budget({**sample, key:sample[key]-1}, checkpoint)
                 self.assertFalse(result['ok'])
                 self.assertEqual(result['gap'], {key:1})
+
+
+class ExtraReclaimTests(unittest.TestCase):
+    start = 119482998784
+    needed = 127775285248
+    paths = ('/usr/share/az_15.6.1', '/usr/local/julia1.13.4', '/opt/az',
+             '/usr/lib/google-cloud-sdk', '/usr/local/aws-cli', '/usr/local/aws-sam-cli',
+             '/usr/local/share/chromium', '/opt/google/chrome', '/opt/microsoft/msedge',
+             '/usr/lib/firefox', '/usr/local/sqlpackage', '/usr/local/share/vcpkg',
+             '/usr/share/kotlinc', '/opt/microsoft/powershell/7')
+
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('unexpected process')))
+        self.enterContext(patch('subprocess.run', side_effect=self.du))
+        self.enterContext(patch.object(runner.swap, '_sudo', side_effect=self.remove))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root/'audit').mkdir(mode=0o700)
+        self.receipt = self.root/'audit/reclaim.json'
+        self.work = dict(device=self.root.stat().st_dev, mount_id=33, free_bytes=self.start, free_inodes=2000000)
+        self.other = None
+        self.memory = dict(cpu=4, ram_bytes=16*G, swap_bytes=3221221376, swap_max_bytes='max')
+        self.enterContext(patch.object(runner, 'measure', side_effect=lambda root: self.memory.copy()))
+        self.enterContext(patch.object(runner.swap, 'storage_samples', side_effect=lambda root: (self.work, self.other)))
+        self.enterContext(patch('os.sysconf', side_effect={'SC_PAGE_SIZE':4096}.__getitem__))
+        self.enterContext(patch.object(runner.swap, 'PROC', self.root))
+        (self.root/'self').mkdir()
+        self.info = self.root/'self/mountinfo'
+        self.info.write_text('33 1 8:1 / / rw - ext4 /dev/root rw\n')
+        self.now = 0
+        self.enterContext(patch('time.monotonic', side_effect=lambda: self.now))
+        self.probes, self.removed, self.gains = [], [], []
+        self.entries = {}
+        self.first = Path(self.paths[0])
+        self.install(self.first)
+        real_stat, real_resolve = Path.stat, Path.resolve
+
+        def inspect(path, **kwargs):
+            if path.is_relative_to(self.root):
+                return real_stat(path, **kwargs)
+            if path not in self.entries:
+                raise FileNotFoundError()
+            return self.entries[path]
+
+        self.enterContext(patch.object(Path, 'stat', inspect))
+        self.enterContext(patch.object(Path, 'lstat', lambda p: inspect(p, follow_symlinks=False)))
+        self.enterContext(patch.object(Path, 'is_dir', lambda p: stat.S_ISDIR(inspect(p).st_mode)))
+        self.enterContext(patch.object(Path, 'resolve', lambda p, **kw: real_resolve(p, **kw)
+                                if p.is_relative_to(self.root) else p))
+        self.enterContext(patch.object(Path, 'is_mount', return_value=False))
+
+    def install(self, path):
+        for entry in (path, *path.parents):
+            self.entries[entry] = Mock(st_uid=0, st_mode=stat.S_IFDIR|0o755,
+                                       st_ino=10, st_dev=self.work['device'])
+
+    def du(self, argv, **kwargs):
+        self.assertIn(argv[-1], self.paths)
+        self.assertEqual(argv[:-1], ['/usr/bin/du', '-sx', '-B1', '--'])
+        self.assertGreater(kwargs['timeout'], 0)
+        self.assertLessEqual(kwargs['timeout'], min(5, 90-self.now))
+        self.assertTrue(kwargs.get('capture_output') or kwargs.get('stderr') == subprocess.PIPE)
+        self.probes.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, f'{9*G}\t{argv[-1]}\n'.encode(), b'')
+
+    def remove(self, *argv):
+        self.assertEqual(argv, ('/usr/bin/rm', '-rf', '--one-file-system', '--', self.probes[-1]))
+        pending = runner.swap._read(self.receipt)['items'][-1]
+        self.assertEqual((pending['status'], pending['before_bytes'], pending['after_bytes']),
+                         ('pending', self.work['free_bytes'], None))
+        self.removed.append(argv[-1])
+        self.work['free_bytes'] += self.gains.pop(0)
+
+    def reclaim(self):
+        result = runner.reclaim_extra(self.root)
+        if self.receipt.exists():
+            self.assertEqual(runner.swap._read(self.receipt), result)
+            self.receipt.unlink()
+        return result
+
+    def test_extra_capacity_replay(self):
+        for path in self.paths:
+            self.install(Path(path))
+        self.gains = [0, 8292286463, 1]
+        result = self.reclaim()
+        self.assertEqual((result['before_bytes'], result['after_bytes']), (self.start, self.needed))
+        self.assertEqual(self.probes, list(self.paths[:3]))
+        self.assertEqual(self.removed, self.probes)
+        self.assertEqual(result['items'], [
+            dict(id=name, status='removed', estimated_bytes=9*G, before_bytes=before, after_bytes=after)
+            for name, before, after in [('az-modules', self.start, self.start),
+                ('julia', self.start, self.needed-1), ('azure', self.needed-1, self.needed)]])
+        self.work['free_bytes'] = self.start
+        self.gains = [9*G]
+        self.assertEqual(self.reclaim()['after_bytes']-self.needed, 1371389952)
+        self.work['free_bytes'] = self.start
+        self.gains = [0]*14
+        ids = 'az-modules julia azure gcloud aws sam chromium chrome edge firefox sqlpackage vcpkg kotlin powershell'
+        self.assertEqual([item['id'] for item in self.reclaim()['items']], ids.split())
+        self.assertEqual(self.removed[4:], list(self.paths))
+
+    def test_extra_refuses_unsafe_or_unnecessary(self):
+        for field, value in [('ram_bytes', 12*G-1), ('swap_max_bytes', 12*G-1),
+                             ('free_inodes', 1000004), ('free_bytes', self.needed)]:
+            with self.subTest(field=field), patch.dict(self.memory if field in self.memory else self.work, {field:value}):
+                self.reclaim()
+        self.other = dict(self.work, device=self.work['device']+1, mount_id=55)
+        self.reclaim()
+        self.other = None
+        self.assertFalse(self.probes)
+        for path, changes in [(self.first, dict(st_dev=self.work['device']+1)),
+                              (self.first, dict(st_uid=1)), (self.first, dict(st_mode=stat.S_IFLNK|0o755)),
+                              (self.first.parent, dict(st_mode=stat.S_IFLNK|0o755)),
+                              (self.first.parent, dict(st_mode=stat.S_IFDIR|0o775)),
+                              (Path('/usr'), dict(st_uid=1)), (Path('/'), dict(st_mode=stat.S_IFDIR|0o757))]:
+            with self.subTest(path=path, changes=changes), patch.multiple(self.entries[path], **changes):
+                self.assertEqual(self.reclaim()['items'][0]['status'], 'skipped')
+        self.install(Path('/opt/foreign'))
+        self.assertIsNone(runner._extra_identity(self.root, Path('/opt/foreign')))
+        self.assertFalse(self.probes)
+
+    def test_extra_rechecks_after_pending_receipt(self):
+        publish = runner.swap._write
+        def changed(path, data, **kwargs):
+            publish(path, data, **kwargs)
+            if data['items'] and data['items'][-1]['status']=='pending':
+                if change == 'mount':
+                    with self.info.open('a') as stream:
+                        stream.write('42 33 8:1 /bind /usr/share/az_15.6.1\\057child\\040dir rw - ext4 /dev/root rw\n')
+                elif change == 'capacity':
+                    self.work['free_bytes'] = self.needed
+                else:
+                    self.entries[self.first].st_ino += 1
+        for change in ('inode', 'capacity', 'mount'):
+            self.work['free_bytes'] = self.start
+            with self.subTest(change=change), patch.object(runner.swap, '_write', side_effect=changed):
+                self.assertEqual(self.reclaim()['items'][0]['status'], 'skipped')
+        self.assertEqual(self.probes, [str(self.first)]*3)
+        self.assertFalse(self.removed)
+
+    def test_extra_measurement_limits(self):
+        def probe(argv, **kwargs):
+            result = self.du(argv, **kwargs)
+            if case == 'timeout':
+                raise subprocess.TimeoutExpired(argv, 1)
+            if case == 'stderr':
+                result.stderr = b'PRIVATE'
+            elif case == 'expired':
+                self.now = 90
+            elif case == 'enough':
+                self.work['free_bytes'] = self.needed
+            elif case == 'failed':
+                result.returncode = 1
+            else:
+                result.stdout = case
+            return result
+        for case in ('timeout', 'stderr', 'failed', b'', b'-1', b'0', b'12MB', b'9'*100, 'expired', 'enough'):
+            self.now = 0
+            with self.subTest(case=case), patch('subprocess.run', side_effect=probe):
+                result = self.reclaim()
+                self.assertNotIn('PRIVATE', str(result))
+                self.assertEqual(result['items'][0]['status'], 'skipped' if case in ('expired','enough') else 'unmeasured')
+        self.assertFalse(self.removed)
+
+    def test_extra_deadline_limits_next_probe(self):
+        for path in self.paths[1:3]:
+            self.install(Path(path))
+        def slow(argv, **kwargs):
+            result = self.du(argv, **kwargs)
+            self.now = 89 if len(self.probes)==1 else 90
+            return result
+        self.gains = [0]
+        with patch('subprocess.run', side_effect=slow):
+            self.reclaim()
+        self.assertEqual(self.probes, list(self.paths[:2]))
+        self.assertEqual(self.removed, [str(self.first)])
 
 
 class PilotTests(unittest.TestCase):

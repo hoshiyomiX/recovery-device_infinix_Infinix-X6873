@@ -30,6 +30,14 @@ class CapacityEvidenceError(ValueError):
     """No verified activation measurement is available for a success claim."""
 
 
+class CapacityBlocked(CapacityEvidenceError):
+    """A measured shortfall was journaled before setup stopped."""
+
+
+class ExtraCleanupError(subprocess.CalledProcessError):
+    """Selective removal failed before swap setup."""
+
+
 def _measurement(probe, *args):
     try:
         return probe(*args)
@@ -401,7 +409,7 @@ def _failed_measurement(root, name, sample):
         _write(root/'audit'/(name+'.json'), dict(sample, ok=False))
     except OSError as error:
         raise CapacityEvidenceError('missing failure receipt') from error
-    raise CapacityEvidenceError('insufficient capacity')
+    raise CapacityBlocked('insufficient capacity')
 
 
 def _check_allocation(root, state, before, checkpoint):
@@ -491,9 +499,14 @@ def _verify(root, state, before):
     return dict(sample, ok=True)
 
 
-def activate(root: Path, plan: dict) -> dict:
+def activate(root: Path, plan: dict, *, reclaim=False) -> dict:
     """Re-plan locally. The caller may supply runner.plan_capacity as a stale-plan guard."""
     with _authorized(root) as run:
+        if reclaim:
+            for name in ('swap-plan', 'swap-state', 'swap-active', 'swap-failed', 'swap-preallocation-failed', 'reclaim'):
+                if os.path.lexists(root/'audit'/(name+'.json')):
+                    raise CapacityEvidenceError('existing activation receipt')
+            _measurement(runner.reclaim_extra, root)
         return _activate(root, plan, run)
 
 
@@ -511,8 +524,12 @@ def _activate(root, plan, run):
     status = candidate_status(work, other, current['file_bytes'], diagnostic)
     _write(audit/'swap-plan.json', dict(current, **status, **memory, free_bytes=work.get('free_bytes'),
                                        free_inodes=work.get('free_inodes'), page_bytes=os.sysconf('SC_PAGE_SIZE')))
-    if current['placement'] == 'blocked' or plan and plan != current:
-        raise ValueError('blocked or changed swap plan')
+    if current['placement'] == 'blocked':
+        if not _known(work, min_inodes=0):
+            raise CapacityEvidenceError('missing workspace measurement')
+        raise CapacityBlocked('blocked swap plan')
+    if plan and plan != current:
+        raise ValueError('changed swap plan')
     before = _measurement(_swaps)
     if sum(size for _, size in before.values()) != memory['swap_bytes']:
         raise ValueError('inconsistent initial swap total')

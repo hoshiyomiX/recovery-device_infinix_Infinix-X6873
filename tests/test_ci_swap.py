@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import stat
@@ -264,7 +265,10 @@ class LifecycleTests(unittest.TestCase):
     header = 'Filename\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
 
     def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('unexpected process')))
         self.enterContext(patch('subprocess.run', side_effect=self.command))
+        self.enterContext(patch.object(runner, '_extra_identity', create=True, return_value=None))
+        self.enterContext(patch.object(runner, 'measure', side_effect=self.measure))
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, dict(RUNNER_KIND='github-hosted', RUNNER_ARCH='X64',
             RUNNER_OS='Linux', GITHUB_ACTIONS='true', GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='1',
@@ -337,6 +341,10 @@ class LifecycleTests(unittest.TestCase):
 
     def plan(self):
         return runner.plan_capacity(*self.storage(self.root), runner.memory_sample(self.proc, self.cg), 4096)
+
+    def measure(self, root):
+        self.assertEqual(root, self.root)
+        return dict(runner.memory_sample(self.proc, self.cg), cpu=2, free_bytes=self.space, free_inodes=self.inodes)
 
     def command(self, argv, *, check, **kwargs):
         self.assertTrue(check)
@@ -711,9 +719,121 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.cli('cleanup'), 0)
         self.assertEqual(self.ops, ['authorize'])
 
+    def extra_pass(self, failure=None):
+        (self.audit/'before-cleaner.json').write_text('{"cleaner_required":true}')
+        self.space = 110*G+self.size-51
+        path = '/usr/share/az_15.6.1'
+        def process(argv, **kwargs):
+            if argv[0] == '/usr/bin/du':
+                self.assertEqual(argv, ['/usr/bin/du', '-sx', '-B1', '--', path])
+                self.assertEqual(self.ops, ['authorize'])
+                fd = os.open(self.audit, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+                self.ops.append('du')
+                return subprocess.CompletedProcess(argv, 0, b'99\t'+path.encode()+b'\n', b'')
+            if argv[:3] == ['/usr/bin/sudo', '-n', '/usr/bin/rm']:
+                self.assertEqual(argv[3:], ['-rf', '--one-file-system', '--', path])
+                self.assertFalse((self.audit/'swap-plan.json').exists())
+                self.assertEqual(self.record('reclaim')['items'][-1]['status'], 'pending')
+                self.ops.append('rm')
+                self.space += 51
+                if failure:
+                    raise subprocess.CalledProcessError(failure, argv, stderr=b'PRIVATE')
+                return subprocess.CompletedProcess(argv, 0)
+            return self.command(argv, **kwargs)
+        self.enterContext(patch('subprocess.run', side_effect=process))
+        self.enterContext(patch.object(runner, '_extra_identity', create=True,
+                          side_effect=lambda root, p: (1,2) if str(p)==path else None))
+
+    def test_extra_activation_order(self):
+        self.extra_pass()
+        with self.assertRaisesRegex(SystemExit, 'MISSING-EVIDENCE'):
+            runner.check_capacity(self.root, 'skipped')
+        with patch.dict(os.environ, RUNNER_KIND='self-hosted'), self.assertRaisesRegex(SystemExit, 'INVALID-RUNNER'):
+            runner.check_capacity(self.root, 'success')
+        self.assertFalse(self.ops)
+        self.fail_ops.add('authorize')
+        with self.assertRaises(SystemExit):
+            runner.check_capacity(self.root, 'success')
+        self.assertFalse((self.audit/'reclaim.json').exists())
+        self.assertEqual(self.ops, ['authorize'])
+        self.ops.clear()
+        self.fail_ops.clear()
+        runner.check_capacity(self.root, 'success')
+        self.assertEqual(self.ops, ['authorize','du','rm','mkswap','swapon'])
+        self.assertEqual(self.record('reclaim')['items'][0]['status'], 'removed')
+        plan = self.record('swap-plan')
+        self.assertEqual((plan['free_bytes'], plan['mnt_status']), (110*G+self.size, 'not-mounted'))
+        self.assertEqual(self.record('swap-active')['placement'], 'workspace')
+        self.assertEqual(self.cli('cleanup'), 0)
+
+    def test_extra_replay_fences(self):
+        self.extra_pass()
+        for name in ('swap-plan','swap-state','swap-active','swap-failed','swap-preallocation-failed','reclaim'):
+            entry = self.audit/(name+'.json')
+            entry.symlink_to(self.tmp/'absent')
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                runner.check_capacity(self.root, 'success')
+            self.assertTrue(entry.is_symlink())
+            entry.unlink()
+            self.assertFalse((self.audit/'swap-plan.json').exists())
+            self.assertFalse((self.audit/'reclaim.json').exists())
+        self.assertEqual(self.ops, ['authorize']*6)
+
+    def test_extra_receipt_consumes_last_spare_inode(self):
+        self.extra_pass()
+        self.inodes = 1000006  # handoff + five lifecycle objects, no room for reclaim receipt
+        with self.assertRaises(SystemExit):
+            runner.check_capacity(self.root, 'success')
+        self.assertEqual(self.record('reclaim')['items'], [])
+        self.assertEqual(self.record('swap-plan')['free_inodes'], 1000004)
+        self.assertEqual(self.ops, ['authorize'])
+
+    def test_extra_missing_post_removal_measurement(self):
+        self.extra_pass()
+        def missing(root):
+            if 'rm' in self.ops:
+                raise OSError('PRIVATE')
+            return self.measure(root)
+        with patch.object(runner, 'measure', side_effect=missing), self.assertRaises(SystemExit):
+            runner.check_capacity(self.root, 'success')
+        self.assertEqual((self.audit/'reason').read_text(), 'MISSING-EVIDENCE\n')
+        receipt = self.record('reclaim')
+        self.assertEqual(receipt['items'][0]['status'], 'removed')
+        self.assertIsNone(receipt['items'][0]['after_bytes'])
+        self.assertIsNone(receipt['after_bytes'])
+        self.assertEqual(self.ops, ['authorize','du','rm'])
+
+    def test_extra_native_failure_precedes_diagnostics(self):
+        for native, code in ((1,1), (137,137), (-9,137)):
+            with self.subTest(native=native):
+                self.extra_pass(native)
+                publish = swap._write
+                def write(path, data, **kwargs):
+                    if native == -9 and 'rm' in self.ops:
+                        raise OSError('PRIVATE')
+                    publish(path, data, **kwargs)
+                with patch.object(swap, '_write', side_effect=write), self.assertRaises(SystemExit) as failure:
+                    runner.check_capacity(self.root, 'success')
+                self.assertEqual(failure.exception.code, code)
+                self.assertEqual((self.audit/'reason').read_text(), 'EXTRA-CLEANUP\n')
+                self.assertEqual(self.ops, ['authorize','du','rm'])
+                self.assertFalse((self.audit/'swap-plan.json').exists())
+                item = self.record('reclaim')['items'][0]
+                self.assertEqual(item['status'], 'pending' if native == -9 else 'failed')
+                self.assertEqual(item['after_bytes'], None if native == -9 else self.space)
+                (self.audit/'reclaim.json').unlink()
+                self.ops.clear()
+
     def test_driver_activates_before_resampling(self):
         (self.audit/'before-cleaner.json').write_text('{"cleaner_required":false}')
         def measured(root):
+            if 'swapon' not in self.ops:
+                return self.measure(root)
             self.assertEqual(self.record('swap-active')['placement'],'workspace')
             return dict(runner.memory_sample(self.proc,self.cg),cpu=2,free_bytes=110*G,free_inodes=1000000)
         with patch.object(runner,'measure',side_effect=measured):
@@ -728,6 +848,8 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             runner.check_capacity(self.root,'success')
         self.assertEqual(self.record('swap-plan')['gap_bytes'],51)
+        self.assertEqual(len(self.record('reclaim')['items']),14)
+        self.assertEqual((self.audit/'reason').read_text(), 'BLOCKED-CAPACITY\n')
         self.assertFalse((self.audit/'before-sync.json').exists())
         self.assertEqual(self.ops,['authorize'])
 
@@ -753,7 +875,7 @@ class LifecycleTests(unittest.TestCase):
         self.space = 110*G+4096
         initial = self.storage(self.root)
         self.space -= 8192
-        with patch.object(swap,'storage_samples',side_effect=[initial,self.storage(self.root)]):
+        with patch.object(swap,'storage_samples',side_effect=[initial,initial,self.storage(self.root)]):
             samples, row = self.failed_capacity('BLOCKED-CAPACITY')
         self.assertEqual(samples['swap-plan']['gap'],{})
         self.assertEqual(samples['swap-failed']['gap'],{'free_bytes':4096})
@@ -806,8 +928,10 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('swapoff',self.ops)
 
     def test_unwritable_failure_sample_cannot_certify_or_replay_plan(self):
-        self.after['swapon'] = lambda: setattr(self,'space',110*G-7)
-        (self.audit/'swap-failed.json').mkdir()
+        def obstruct():
+            self.space = 110*G-7
+            (self.audit/'swap-failed.json').mkdir()
+        self.after['swapon'] = obstruct
         samples,row = self.failed_capacity('MISSING-EVIDENCE')
         self.assertNotIn('swap-failed',samples)
         self.assertIsNone(row['gap_bytes'])

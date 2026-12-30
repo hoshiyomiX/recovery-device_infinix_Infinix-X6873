@@ -4,7 +4,9 @@ import os
 import argparse
 import re
 import shutil
+import stat
 import subprocess
+import time
 from pathlib import Path
 
 if __package__:
@@ -157,6 +159,22 @@ def _evaluate(sample, limits):
 UNUSED_TOOLS = tuple(map(Path,('/usr/share/dotnet','/opt/ghc','/usr/local/lib/android/sdk')))
 CLEANER_DIRS = tuple(map(Path, ('/usr/local/.ghcup', '/usr/share/swift',
                                 '/opt/hostedtoolcache/CodeQL', '/usr/share/miniconda')))
+EXTRA_TOOLS = {
+    'az-modules': Path('/usr/share/az_15.6.1'),
+    'julia': Path('/usr/local/julia1.13.4'),
+    'azure': Path('/opt/az'),
+    'gcloud': Path('/usr/lib/google-cloud-sdk'),
+    'aws': Path('/usr/local/aws-cli'),
+    'sam': Path('/usr/local/aws-sam-cli'),
+    'chromium': Path('/usr/local/share/chromium'),
+    'chrome': Path('/opt/google/chrome'),
+    'edge': Path('/opt/microsoft/msedge'),
+    'firefox': Path('/usr/lib/firefox'),
+    'sqlpackage': Path('/usr/local/sqlpackage'),
+    'vcpkg': Path('/usr/local/share/vcpkg'),
+    'kotlin': Path('/usr/share/kotlinc'),
+    'powershell': Path('/opt/microsoft/powershell/7'),
+}
 
 
 def mount_points():
@@ -245,6 +263,107 @@ def reserve_build_space(root):
     return sample
 
 
+def _extra_identity(root, path):
+    if path not in EXTRA_TOOLS.values():
+        return None
+    try:
+        mounts = [m.target for m in swap._mounts(swap.PROC/'self/mountinfo')]
+        if not mounts or not safe_tree(root, path, mounts):
+            return None
+        for entry in (*reversed(path.parents), path):
+            st = entry.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+                return None
+        return st.st_dev, st.st_ino
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _estimate(path, remaining):
+    try:
+        result = subprocess.run(['/usr/bin/du', '-sx', '-B1', '--', str(path)],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=min(5, remaining))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    size, _, suffix = result.stdout.partition(b'\t')
+    if (result.returncode or result.stderr or suffix != os.fsencode(path)+b'\n'
+            or not re.fullmatch(rb'[0-9]{1,19}', size)):
+        return None
+    value = int(size)
+    return value if 0 < value < 1<<63 else None
+
+
+def _disk_only(sample):
+    return sample['cleanup_required'] is True and list(sample['gap']) == ['free_bytes']
+
+
+def _remove_extra(root, path, identity, deadline, receipt, record):
+    item = record['items'][-1]
+    item['status'] = 'pending'
+    swap._write(receipt, record, replace=True)
+    sample = allocation_sample(root)
+    item['before_bytes'] = sample['free_bytes']
+    if not _disk_only(sample) or _extra_identity(root, path) != identity or time.monotonic() >= deadline:
+        item['status'] = 'skipped'
+        return sample
+
+    try:
+        swap._sudo('/usr/bin/rm', '-rf', '--one-file-system', '--', str(path))
+    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        code = error.returncode if isinstance(error, subprocess.CalledProcessError) else 1
+        item['status'] = 'failed'
+        try:
+            item['after_bytes'] = allocation_sample(root)['free_bytes']
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            pass
+        record['after_bytes'] = item['after_bytes']
+        try:
+            swap._write(receipt, record, replace=True)
+        finally:
+            raise swap.ExtraCleanupError(code, 'rm') from None
+    item['status'] = 'removed'
+    try:
+        sample = allocation_sample(root)
+    except (OSError, ValueError, RuntimeError):
+        record['after_bytes'] = None
+        swap._write(receipt, record, replace=True)
+        raise
+    item['after_bytes'] = sample['free_bytes']
+    return sample
+
+
+def reclaim_extra(root: Path) -> dict:
+    """Under the activation lock, credit only observed workspace free space."""
+    deadline = time.monotonic()+90
+    receipt = root/'audit/reclaim.json'
+    sample = allocation_sample(root)
+    record = dict(before_bytes=sample['free_bytes'], after_bytes=sample['free_bytes'], items=[])
+    if not _disk_only(sample):
+        return record
+    swap._write(receipt, record)
+    sample = allocation_sample(root)  # The receipt itself consumed an inode.
+    for name, path in EXTRA_TOOLS.items():
+        if not _disk_only(sample) or time.monotonic() >= deadline:
+            break
+        item = dict(id=name, status='skipped', estimated_bytes=None, before_bytes=None, after_bytes=None)
+        record['items'].append(item)
+        identity = _extra_identity(root, path)
+        remaining = deadline-time.monotonic()
+        if identity is not None and remaining > 0:
+            item.update(status='unmeasured', estimated_bytes=_estimate(path, remaining))
+        if item['estimated_bytes'] is not None:
+            sample = allocation_sample(root)
+            item.update(status='skipped', before_bytes=sample['free_bytes'])
+            if _disk_only(sample) and time.monotonic() < deadline:
+                sample = _remove_extra(root, path, identity, deadline, receipt, record)
+        record['after_bytes'] = sample['free_bytes']
+        swap._write(receipt, record, replace=True)
+    if not record['items']:
+        record['after_bytes'] = sample['free_bytes']
+        swap._write(receipt, record, replace=True)
+    return record
+
+
 def record(root, phase, name, sample):
     if (phase,name) in (('build','before-sync'),('post-sync','after-sync'),('post-sync','before-soong')):
         result = stage2b_budget(sample,name)
@@ -289,11 +408,18 @@ def check_capacity(root: Path, outcome: str) -> None:
     # The cleaner snapshot is advisory. Activation checks the runner again,
     # re-probes both mounts and journals the final plan even when blocked.
     try:
-        swap.activate(root,{})
+        swap.activate(root, {}, reclaim=True)
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, RuntimeError, SystemExit) as error:
         code = error.returncode if isinstance(error,subprocess.CalledProcessError) else 1
         try:
-            reason = 'MISSING-EVIDENCE' if isinstance(error,swap.CapacityEvidenceError) else 'SWAP-SETUP'
+            if isinstance(error, swap.ExtraCleanupError):
+                reason = 'EXTRA-CLEANUP'
+            elif isinstance(error, swap.CapacityBlocked):
+                reason = 'BLOCKED-CAPACITY'
+            elif isinstance(error, swap.CapacityEvidenceError):
+                reason = 'MISSING-EVIDENCE'
+            else:
+                reason = 'SWAP-SETUP'
             (root/'audit/reason').write_text(reason+'\n')
         finally:
             raise SystemExit(code if code>0 else 128-code) from None
