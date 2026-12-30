@@ -45,6 +45,35 @@ cleaner (8), capacity (5), sync (50), compile (135), inspect (10),
 successful sync steps was 1,000 seconds. This history does not explain the
 2A disconnect.
 
+### Stage 2B result: blocked before sync
+
+[Host checks](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52644205513)
+passed on `d3e0badbbc61190da6b080d04d94b8457a5f947a`. The single owner
+[dispatch 52644299419](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52644299419)
+(attempt 1) passed authorization and host checks. `capacity` exited 1 with
+`BLOCKED-CAPACITY` after setup (113 s) and selective cleanup (13 s).
+
+| Sample | Free workspace (bytes) | Free inodes |
+|---|---:|---:|
+| `before-setup` | 90,818,220,032 | 18,408,649 |
+| `before-cleaner` | 109,187,645,440 | 18,784,603 |
+| `swap-plan` | 119,482,998,784 | 18,885,854 |
+
+The cleaner reclaimed 10,295,353,344 bytes. Placement was `blocked`:
+no independent volume qualified, and the report does not establish why.
+Effective RAM was 16,760,311,808 bytes. All 3,221,221,376 bytes of existing
+swap were free. The workspace needed 110 GiB plus the 9,663,684,608-byte
+file, or 127,775,285,248 bytes total. The **8,292,286,464-byte shortfall
+(7.72 GiB)** prevented allocation. `swap_cleanup` succeeded with no new file.
+
+Unlike Stage 2A, this run never reached sync, compilation or inspection.
+There were no heartbeats or Soong CPU, RSS, pressure or OOM measurements.
+The effect of extra swap on runner survival remains unknown. The report
+step returned failure and upload succeeded. The verified archive
+`fox14-report-52644299419-1` contained only `report.json` (ZIP SHA-256
+`c1647786a9ec14dc824cc747483534eb4adcb821ef605b4120a0464d26a5bf77`).
+No image was built. Effective-image and hardware checks remain `NOT-RUN`.
+
 ### Stage 2A result: runner disconnected during Soong
 
 [Run 52295783148](https://github.com/hoshiyomiX/recovery-device_infinix_Infinix-X6873/actions/runs/52295783148)
