@@ -70,7 +70,8 @@ def valid_swap(audit):
             and all(number(plan.get(k)) is not None for k in PLAN)
             and plan.get('cleanup_required') is False and plan['gap_bytes']==0 and not preallocation_gap(plan)
             and plan.get('placement') in PLACEMENTS and plan['placement']==active.get('placement')
-            and stage2b_budget(active,'before-sync')['ok'] and active['free_inodes']>=1000001):
+            and (active['placement']!='separate' or number(active.get('separate_free_bytes')) is not None)
+            and not verification_gap(active)):
         return False
     try:
         size = swap.extra_file_bytes(plan['swap_bytes'],plan['page_bytes'])
@@ -94,8 +95,9 @@ def public_sample(name,sample):
         clean.update({k:number(sample.get(k)) for k in fields if k in sample})
     if name=='swap-plan':
         clean['gap'] = preallocation_gap(clean) if all(clean.get(k) is not None for k in PLAN) else {}
-    if name=='swap-failed':
+    if name=='swap-failed' or (name=='swap-active' and clean['placement']=='separate'):
         clean['separate_free_bytes'] = number(sample.get('separate_free_bytes'))
+    if name=='swap-failed':
         valid = (sample.get('ok') is False and measured(sample) and clean['placement'] in PLACEMENTS
                  and (clean['placement']!='separate' or clean['separate_free_bytes'] is not None))
         clean['gap'] = verification_gap(clean) if valid else {}

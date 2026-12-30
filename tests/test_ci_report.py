@@ -268,17 +268,51 @@ class ReportTests(unittest.TestCase):
             r = public_report(self.audit,dict(self.run_info,swap_cleanup=outcome))
             self.assertEqual(r['first_failure'],'swap_cleanup')
             self.assertEqual(r['result'],'FAILED' if outcome=='failure' else 'MISSING-EVIDENCE')
-        for placement, disk in [('workspace',120),('separate',110)]:
-            plan = self.audit['swap-plan']
-            plan.update(placement=placement,swap_bytes=3221221376,effective_swap_bytes=3221221376,
-                        swap_free_bytes=0,swap_headroom_bytes=0,file_bytes=9663684608,free_bytes=disk<<30,
-                        required_workspace_bytes=(110<<30)+(9663684608 if placement=='workspace' else 0))
-            self.audit['swap-active'].update(placement=placement,file_bytes=9663684608)
-            r = public_report(self.audit,self.run_info)
-            self.assertEqual(r['result'],'PASS-CI-BUILD')
-            self.assertEqual(r['resource_samples']['swap-active']['placement'],placement)
-            plan['required_workspace_bytes'] += 1
-            self.assertEqual(public_report(self.audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def supplemental_swap(self,placement):
+        self.audit['swap-plan'].update(placement=placement,swap_bytes=3221221376,effective_swap_bytes=3221221376,
+            swap_free_bytes=0,swap_headroom_bytes=0,file_bytes=9663684608,
+            free_bytes=(120 if placement=='workspace' else 110)<<30,
+            required_workspace_bytes=(110<<30)+(9663684608 if placement=='workspace' else 0))
+        self.audit['swap-active'].update(placement=placement,file_bytes=9663684608)
+
+    def test_activation_reserve_by_placement(self):
+        for placement in ('existing','workspace','separate'):
+            with self.subTest(placement=placement):
+                if placement!='existing':
+                    self.supplemental_swap(placement)
+                if placement=='separate':
+                    self.audit['swap-active']['separate_free_bytes'] = 1<<30
+                r = public_report(self.audit,self.run_info)
+                self.assertEqual(r['result'],'PASS-CI-BUILD')
+                active = r['resource_samples']['swap-active']
+                self.assertEqual(active['placement'],placement)
+                if placement=='separate':
+                    self.assertEqual(active.get('separate_free_bytes'),1<<30)
+                self.audit['swap-plan']['required_workspace_bytes'] += 1
+                self.assertEqual(public_report(self.audit,self.run_info)['result'],'MISSING-EVIDENCE')
+
+    def test_separate_activation_requires_measured_reserve(self):
+        self.supplemental_swap('separate')
+        invalid = (None,True,False,-1,1<<63,'PRIVATE',float(1<<30))
+        cases = [({},None)]+[(dict(separate_free_bytes=v),None) for v in invalid]
+        cases.append((dict(separate_free_bytes=(1<<30)-41),(1<<30)-41))
+        for fields,expected in cases:
+            with self.subTest(fields=fields):
+                audit = {**self.audit,'swap-active':dict(self.audit['swap-active'],**fields)}
+                r = public_report(audit,self.run_info)
+                self.assertEqual(r['result'],'MISSING-EVIDENCE')
+                value = r['resource_samples']['swap-active'].get('separate_free_bytes')
+                self.assertEqual(value,expected)
+                self.assertNotIn('PRIVATE',json.dumps(r))
+
+    def test_missing_separate_measurement_preserves_native_failure(self):
+        self.supplemental_swap('separate')
+        self.audit['phase'] = 'soong'
+        self.audit['compile-time']['code'] = 143
+        run = dict(self.run_info,compile='failure',inspect='skipped',swap_cleanup='failure')
+        r = public_report(self.audit,run)
+        self.assertEqual((r['result'],r['first_failure'],r['reason'],r['exit_code']),('FAILED','compile','COMPILE',143))
 
     def test_capacity_failures(self):
         run = dict(self.run_info,capacity='failure',sync='skipped',compile='skipped',inspect='skipped',swap_cleanup='failure')
