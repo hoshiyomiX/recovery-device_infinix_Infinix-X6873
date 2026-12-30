@@ -70,11 +70,18 @@ class _Mount:
 
 def _mounts(info):
     mounts = []
-    for line in info.read_text().splitlines():
+    # Only LF and ASCII space delimit mountinfo. CR and Unicode whitespace
+    # can be literal path characters, including in the root of a bind mount.
+    for line in info.read_bytes().decode().removesuffix('\n').split('\n'):
         left, right = line.split(' - ', 1)
-        mid, _, device, root, target, options, *_ = left.split()
-        kind, source, super_options = right.split()
-        target = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), target))
+        mid, _, device, root, target, options, *_ = left.split(' ')
+        kind, source, super_options = right.split(' ')
+        if options.partition(',')[0] not in ('rw', 'ro') or re.search(r'\\(?![0-3][0-7]{2})|\t', target):
+            raise ValueError('invalid mount target')
+        decoded = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), target)
+        target = Path(decoded)
+        if target.anchor != '/' or '..' in target.parts or '\0' in decoded or str(target) != decoded:
+            raise ValueError('invalid mount target')
         mounts.append(_Mount(target, device, root, int(mid), kind, source, options, super_options))
     return mounts
 

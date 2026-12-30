@@ -256,8 +256,14 @@ class ExtraReclaimTests(unittest.TestCase):
         self.assertFalse(self.probes)
 
     def test_extra_rejects_ancestor_bind_before_probe_and_removal(self):
+        self.check_bind_guard('/unrelated /opt/google')
+
+    def test_extra_rejects_nested_bind_with_nbsp_root_before_probe_and_removal(self):
+        self.check_bind_guard('/src\u00a0dir /opt/google/chrome/bound')
+
+    def check_bind_guard(self, root_and_target):
         root_mount = self.info.read_text()
-        redirected = root_mount+'42 33 8:1 /unrelated /opt/google rw - ext4 /dev/root rw\n'
+        redirected = root_mount+f'42 33 8:1 {root_and_target} rw - ext4 /dev/root rw\n'
         chrome = Path('/opt/google/chrome')
         del self.entries[self.first]
         self.install(chrome)
@@ -482,6 +488,22 @@ class PilotTests(unittest.TestCase):
                 runner.check_capacity(root, outcome)
             measure.assert_not_called()
             activate.assert_not_called()
+
+    def test_duplicate_cleaner_handoff_never_activates_measures_or_removes(self):
+        for raw, outcome in [('{"cleaner_required":false,"cleaner_required":true}', 'success'),
+                             ('{"cleaner_required":true,"cleaner_required":false}', 'skipped')]:
+            root, sample, _ = self.cleaner_fixture()
+            (root/'audit/before-cleaner.json').write_text(raw)
+            with (self.subTest(outcome=outcome), patch('subprocess.Popen', side_effect=AssertionError),
+                  patch('subprocess.run') as run, patch.object(runner.swap, '_sudo') as remove,
+                  patch.object(runner.swap, 'activate') as activate,
+                  patch.object(runner, 'measure', return_value=dict(sample,free_bytes=110*G)) as measure):
+                with self.assertRaisesRegex(SystemExit, '^MISSING-EVIDENCE$'):
+                    runner.check_capacity(root, outcome)
+                activate.assert_not_called()
+                measure.assert_not_called()
+                remove.assert_not_called()
+                run.assert_not_called()
 
     def test_hosted_reclaim_stops_at_budget(self):
         root = self.hosted_root()

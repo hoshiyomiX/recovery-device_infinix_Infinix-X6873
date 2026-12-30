@@ -156,6 +156,21 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn('/opt/hostedtoolcache', json.dumps(r))
                 self.assertNotIn('PRIVATE-SENTINEL', json.dumps(r))
 
+    def test_duplicate_cleaner_handoff_cannot_certify_success(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        audit = self.audit.copy()
+        sample = audit.pop('before-cleaner')
+        for required, outcome in ((True,'success'), (False,'skipped')):
+            with self.subTest(outcome=outcome):
+                run = dict(self.run_info,cleaner=outcome)
+                valid = json.dumps(dict(sample,cleaner_required=required))
+                path = root/'before-cleaner.json'
+                path.write_text(valid)
+                self.assertEqual(public_report({**audit,**load_audit(root)},run)['result'],'PASS-CI-BUILD')
+                path.write_text('{"cleaner_required":'+json.dumps(not required)+','+valid[1:])
+                report = public_report({**audit,**load_audit(root)},run)
+                self.assertEqual((report['result'],report['first_failure']),('MISSING-EVIDENCE','cleaner'))
+
     def test_old_gap_does_not_mask_failure(self):
         for stage, expected in [('compile',('FAILED','compile','BUILD-GRAPH')),
                                 ('prepare',('FAILED','prepare','MISSING-DEPENDENCY'))]:
@@ -369,6 +384,24 @@ class ReportTests(unittest.TestCase):
                 self.assertIsNone(public_report(self.audit,self.run_info)['reclaim'])
             with self.subTest(status=status,output='capacity'):
                 self.assertIsNone(capacity_summary(self.audit,'capacity')['reclaim'])
+
+    def test_extra_terminal_measured_skip_must_match_receipt(self):
+        skipped = dict(id='julia',status='skipped',estimated_bytes=9,before_bytes=5,after_bytes=None)
+        self.audit['reclaim'] = dict(before_bytes=10,after_bytes=100,items=[skipped])
+        with self.subTest(output='report'):
+            self.assertIsNone(public_report(self.audit,self.run_info)['reclaim'])
+        with self.subTest(output='capacity'):
+            self.assertIsNone(capacity_summary(self.audit,'capacity')['reclaim'])
+
+    def test_extra_skipped_samples_only_constrain_the_final_measurement(self):
+        first = dict(id='julia',status='skipped',estimated_bytes=9,before_bytes=5,after_bytes=None)
+        for last in (dict(first,id='azure',before_bytes=7),
+                     dict(first,id='azure',estimated_bytes=None,before_bytes=None)):
+            with self.subTest(last=last):
+                self.audit['reclaim'] = dict(before_bytes=10,after_bytes=7,items=[first,last])
+                for output in (public_report(self.audit,self.run_info),capacity_summary(self.audit,'capacity')):
+                    self.assertEqual(output['reclaim']['delta_bytes'],-3)
+                    self.assertEqual([item['delta_bytes'] for item in output['reclaim']['items']],[None,None])
 
     def test_extra_nonterminal_measurement_can_differ(self):
         first = dict(id='julia',status='removed',estimated_bytes=9,before_bytes=10,after_bytes=12)

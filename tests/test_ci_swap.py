@@ -108,6 +108,24 @@ class StorageTests(unittest.TestCase):
                 return swap.storage_samples(self.work, self.proc)
             return swap.storage_samples(self.work, self.proc, diagnostic=diagnostic)
 
+    def test_mountinfo_only_space_and_lf_delimit_fields_and_records(self):
+        for char in ('\u00a0', '\u2028', '\r'):
+            with self.subTest(char=char):
+                row = f'42 33 8:1 /src{char}dir /opt/foo{char}bar\\040baz rw - ext4 /dev/root rw\n'
+                self.info.write_bytes((self.root_row+row).encode())
+                root, bind = swap._mounts(self.info)
+                self.assertEqual(root.target, Path('/'))
+                self.assertEqual(bind.root, f'/src{char}dir')
+                self.assertEqual(bind.target, Path(f'/opt/foo{char}bar baz'))
+
+    def test_malformed_mount_target_invalidates_storage_snapshot(self):
+        for target in ('relative', '', '/opt/../bad', '/opt/\\bad', '/opt/\\000', '//opt/bad',
+                       '/opt/unescaped space', '/shifted /opt/bound'):
+            with self.subTest(target=target):
+                row = f'42 33 8:1 /src {target} rw - ext4 /dev/root rw\n'
+                self.info.write_text(self.root_row+self.mnt_row+row)
+                self.assertEqual(self.probe(), ({}, None))
+
     def test_candidate_reason(self):
         def check(reason, **kwargs):
             diagnostic = {}

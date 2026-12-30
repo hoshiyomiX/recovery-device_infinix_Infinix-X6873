@@ -393,6 +393,13 @@ def plan_cleaner(root: Path, output: Path) -> None:
         print('folders='+' '.join(map(str,folders)), file=out)
 
 
+def unique_object(pairs):
+    data = dict(pairs)
+    if len(data)!=len(pairs):
+        raise ValueError('duplicate JSON key')
+    return data
+
+
 def cleaner_ok(required: object, outcome: str) -> bool:
     return type(required) is bool and outcome == ('success' if required else 'skipped')
 
@@ -403,7 +410,7 @@ def check_capacity(root: Path, outcome: str) -> None:
     try:
         if path.resolve()!=path or not path.is_file() or path.stat().st_size>2**20:
             raise SystemExit('MISSING-EVIDENCE')
-        observation = json.loads(path.read_bytes())
+        observation = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError, RuntimeError):
         raise SystemExit('MISSING-EVIDENCE') from None
     if not isinstance(observation,dict) or not cleaner_ok(observation.get('cleaner_required'), outcome):

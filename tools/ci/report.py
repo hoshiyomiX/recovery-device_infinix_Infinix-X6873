@@ -8,10 +8,10 @@ import sys
 
 if __package__:
     from .runner import (EXTRA_TOOLS, allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
-                        stage2b_budget, swap, verification_gap)
+                        stage2b_budget, swap, unique_object, verification_gap)
 else:
     from runner import (EXTRA_TOOLS, allocation_gap, allocation_limits, budget, cleaner_ok, preallocation_gap,
-                        stage2b_budget, swap, verification_gap)
+                        stage2b_budget, swap, unique_object, verification_gap)
 
 STAGES = ('prepare','cleaner','capacity','sync','compile','inspect','swap_cleanup')
 CHECKPOINTS = ('session','envsetup','device-env','manifest-root','stale-receipt','lunch',
@@ -144,10 +144,10 @@ def public_reclaim(raw: object) -> dict | None:
             return None
         seen.add(name)
         estimate, start, end = (item[k] for k in fields)
+        terminal = index==len(raw['items'])-1
         if status in ('pending','failed','removed'):
             if not estimate or start is None or (status=='pending' and end is not None):
                 return None
-            terminal = index==len(raw['items'])-1
             if (status!='removed' or end is None) and not terminal:
                 return None
             if end is None:
@@ -158,6 +158,9 @@ def public_reclaim(raw: object) -> dict | None:
         elif end is not None or estimate==0:
             return None
         elif status=='unmeasured' and (estimate is not None or start is not None):
+            return None
+        elif status=='skipped' and terminal and start is not None and start!=after:
+            # No removal followed the final check; both fields use that sample.
             return None
         items.append(dict(id=name,status=status,estimated_bytes=estimate,**_change(start,end)))
     return dict(items=items,**_change(before,after))
@@ -372,13 +375,6 @@ def public_report(audit, run):
     return report
 
 
-def _unique_object(pairs):
-    data = dict(pairs)
-    if len(data)!=len(pairs):
-        raise ValueError('duplicate JSON key')
-    return data
-
-
 def load_audit(root):
     audit = {}
     source_hash = None
@@ -391,8 +387,8 @@ def load_audit(root):
             if name in TEXT_FIELDS:
                 audit[name] = raw.decode().strip()
                 continue
-            strict = name in ('reclaim','swap-plan')
-            data = json.loads(raw,object_pairs_hook=_unique_object if strict else None)
+            strict = name in ('before-cleaner','reclaim','swap-plan')
+            data = json.loads(raw,object_pairs_hook=unique_object if strict else None)
             if isinstance(data,dict):
                 audit[name] = data
             if name=='source':
