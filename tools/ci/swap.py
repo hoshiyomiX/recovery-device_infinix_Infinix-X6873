@@ -71,20 +71,26 @@ def _mounts(info):
     return mounts
 
 
+class _ProbeError(ValueError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _mount(path, mounts):
     # The longest covering mount matters, including / itself. A bind of a
     # whole filesystem may have root=/ and no explicit bind option.
     mount = max((m for m in mounts if path.is_relative_to(m.target)), key=lambda m: len(m.target.parts))
+    if path == MNT and mount.target != MNT:
+        raise _ProbeError('not-mounted')
     if (mount.root != '/' or mount.kind not in ('ext4', 'xfs') or not mount.source.startswith('/dev/')
             or sum(m.target == mount.target for m in mounts) != 1
             or (mount.target != Path('/') and sum(m.device == mount.device and m.root == '/' for m in mounts) != 1)):
-        raise ValueError('unverified mount')
-    if path == MNT and mount.target != MNT:
-        raise ValueError('not a separate mount')
+        raise _ProbeError('unsupported-mount')
     for flags in (mount.options, mount.super_options):
         values = set(flags.split(','))
         if 'rw' not in values or values.intersection(('ro', 'bind', 'rbind')):
-            raise ValueError('unsupported mount options')
+            raise _ProbeError('unsupported-mount')
     return mount
 
 
@@ -108,81 +114,134 @@ def _local_device(mount):
 
 def _identity(path, mounts):
     if path.resolve(strict=True) != path:
-        raise ValueError('noncanonical directory')
+        raise _ProbeError('unsafe-parent')
     st = path.stat()
     if not stat.S_ISDIR(st.st_mode):
-        raise ValueError('not a directory')
+        raise _ProbeError('unsafe-parent')
     if path == MNT:
         # Ubuntu's /mnt can be root:root 0755. Only the later privileged
         # setup may create a private directory there; no test write here.
         if st.st_uid != 0 or st.st_mode & 0o022 or st.st_mode & 0o700 != 0o700:
-            raise ValueError('unsafe mount parent')
+            raise _ProbeError('unsafe-parent')
     elif st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        raise ValueError('workspace not private')
+        raise _ProbeError('workspace-invalid')
     mount = _mount(path, mounts)
     major, minor = os.major(st.st_dev), os.minor(st.st_dev)
     if not major or mount.device != f'{major}:{minor}':
-        raise ValueError('unverified device')
+        raise _ProbeError('unsupported-mount')
     return mount, st.st_dev, st.st_ino
 
 
 def _probe(path, mounts):
     mount, device, inode = _identity(path, mounts)
     fs = os.statvfs(path)
-    if (fs.f_flag & os.ST_RDONLY or fs.f_frsize <= 0 or not _count(fs.f_bavail)
+    if fs.f_flag & os.ST_RDONLY:
+        raise _ProbeError('unsupported-mount')
+    if (fs.f_frsize <= 0 or not _count(fs.f_bavail)
             or not _count(fs.f_favail) or not _count(fs.f_bavail*fs.f_frsize)):
-        raise ValueError('unavailable filesystem')
+        raise _ProbeError('probe-error')
     sample = dict(device=device, mount_id=mount.mount_id, inode=inode,
                   free_bytes=fs.f_bavail*fs.f_frsize, free_inodes=fs.f_favail)
     return (mount, device, inode), sample
 
 
-def storage_samples(work: Path, proc: Path = Path('/proc')) -> tuple[dict, dict | None]:
+def _known(sample, *, min_inodes=1):
+    return (isinstance(sample, dict) and _count(sample.get('free_bytes'))
+            and _count(sample.get('free_inodes')) and sample['free_inodes'] >= min_inodes
+            and all(_count(sample.get(k)) and sample[k] > 0 for k in ('device', 'mount_id')))
+
+
+def _shared(work, other):
+    return work['device'] == other['device'] or work['mount_id'] == other['mount_id']
+
+
+def storage_samples(work: Path, proc: Path = Path('/proc'), *,
+                    diagnostic: dict | None = None) -> tuple[dict, dict | None]:
     """Private snapshots only. An unverified /mnt leaves workspace as the sole option."""
+    def reject(sample, reason):
+        if diagnostic is not None:
+            diagnostic['mnt_status'] = reason
+        return sample, None
+
     info = proc/'self/mountinfo'
     if work == MNT:
-        return {}, None
+        return reject({}, 'workspace-invalid')
     try:
         before = _mounts(info)
-        probes = {}
-        for path in (work, MNT):
-            try:
-                probes[path] = _probe(path, before)
-            except (OSError, ValueError, RuntimeError):
-                continue
+        identity, sample = _probe(work, before)
+        try:
+            candidate, other = _probe(MNT, before)
+        except _ProbeError as error:
+            reason = error.reason
+            other = None
+        except (OSError, ValueError, RuntimeError):
+            reason = 'probe-error'
+            other = None
         after = _mounts(info)
-        samples = {}
-        local = set()
-        for path, (identity, sample) in probes.items():
-            try:
-                if _identity(path, after) == identity:
-                    samples[path] = sample
-                    name = _local_device(identity[0])
-                    if name:
-                        local.add(name)
-            except (OSError, ValueError, RuntimeError):
-                continue
-        return samples.get(work, {}), samples.get(MNT) if len(local) == 2 else None
-    except (OSError, ValueError):
-        return {}, None
+        if _identity(work, after) != identity:
+            return reject({}, 'workspace-invalid')
+    except (OSError, ValueError, RuntimeError):
+        return reject({}, 'workspace-invalid')
+    # Zero free inodes blocks planning but is still a measurement for rollback.
+    if not _known(sample, min_inodes=0):
+        return reject(sample, 'workspace-invalid')
+    if other is None:
+        return reject(sample, reason)
+    try:
+        if _identity(MNT, after) != candidate:
+            return reject(sample, 'identity-changed')
+    except (OSError, ValueError, RuntimeError):
+        return reject(sample, 'identity-changed')
+    if not _known(other, min_inodes=0):
+        return reject(sample, 'probe-error')
+    if _shared(sample, other):
+        return reject(sample, 'shared')
+    backing = _local_device(identity[0])
+    if not backing:
+        return reject(sample, 'workspace-backing-unverified')
+    other_backing = _local_device(candidate[0])
+    if not other_backing:
+        return reject(sample, 'mnt-backing-unverified')
+    if backing == other_backing:
+        return reject(sample, 'shared')
+    return sample, other
 
 
-def _known(sample):
-    return (isinstance(sample, dict) and _count(sample.get('free_bytes'))
-            and all(_count(sample.get(k)) and sample[k] > 0 for k in ('device', 'mount_id', 'free_inodes')))
+def candidate_status(work: dict, other: dict | None, file_bytes: int, diagnostic: dict) -> dict:
+    """Describe the candidate from the planning snapshot without disclosing its identity."""
+    if not _count(file_bytes):
+        raise ValueError('invalid file size')
+    if not file_bytes:
+        return dict(mnt_status='not-needed')
+    if not _known(work):
+        return dict(mnt_status='workspace-invalid')
+    if other is None:
+        reason = diagnostic.get('mnt_status')
+        if reason in ('not-mounted', 'unsafe-parent', 'unsupported-mount', 'identity-changed',
+                      'shared', 'workspace-backing-unverified', 'mnt-backing-unverified'):
+            return dict(mnt_status=reason)
+        return dict(mnt_status='probe-error')
+    if not _known(other, min_inodes=0):
+        return dict(mnt_status='probe-error')
+    if _shared(work, other):
+        return dict(mnt_status='shared')
+    if other['free_inodes'] < 2:
+        reason = 'short-inodes'
+    elif other['free_bytes'] < file_bytes+G:
+        reason = 'short-bytes'
+    else:
+        reason = 'eligible'
+    return dict(mnt_status=reason, mnt_free_bytes=other['free_bytes'], mnt_free_inodes=other['free_inodes'])
 
 
 def choose_storage(work: dict, candidate: dict | None, file_bytes: int) -> dict:
     """Decide from private storage_samples; expose only the workspace deficit."""
-    if not _count(file_bytes):
-        raise ValueError('invalid file size')
+    status = candidate_status(work, candidate, file_bytes, {})
     placement = 'existing'
     required = BEFORE_SYNC
     valid = _known(work)
     if file_bytes:
-        if (valid and _known(candidate) and candidate['device'] != work['device']
-                and candidate['mount_id'] != work['mount_id'] and candidate['free_inodes'] >= 2
-                and candidate['free_bytes'] >= file_bytes+G):
+        if status['mnt_status'] == 'eligible':
             placement = 'separate'
         else:
             placement = 'workspace'
@@ -440,7 +499,8 @@ def activate(root: Path, plan: dict) -> dict:
 
 def _activate(root, plan, run):
     audit = root/'audit'
-    work, other = storage_samples(root, PROC)
+    diagnostic = {}
+    work, other = storage_samples(root, PROC, diagnostic=diagnostic)
     memory = _measurement(runner.memory_sample, PROC, CGROUP)
     current = runner.plan_capacity(work, other, memory)
     placement = current['placement']
@@ -448,7 +508,8 @@ def _activate(root, plan, run):
     reserve = {'existing':2, 'separate':3, 'workspace':5}.get(placement, 0)
     if reserve and work['free_inodes'] < 1000000+reserve:
         current.update(placement='blocked', cleanup_required=False)
-    _write(audit/'swap-plan.json', dict(current, **memory, free_bytes=work.get('free_bytes'),
+    status = candidate_status(work, other, current['file_bytes'], diagnostic)
+    _write(audit/'swap-plan.json', dict(current, **status, **memory, free_bytes=work.get('free_bytes'),
                                        free_inodes=work.get('free_inodes'), page_bytes=os.sysconf('SC_PAGE_SIZE')))
     if current['placement'] == 'blocked' or plan and plan != current:
         raise ValueError('blocked or changed swap plan')

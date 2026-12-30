@@ -78,7 +78,8 @@ class StorageTests(unittest.TestCase):
         (path/'uevent').write_text(f'MAJOR={major}\nMINOR={minor}\nDEVNAME={name}\nDEVTYPE={kind}\n')
         return path
 
-    def probe(self, *, device=2065, work_device=2049, flags=0, available=12*G, change=None):
+    def probe(self, *, device=2065, work_device=2049, flags=0, available=12*G, change=None,
+              diagnostic=None, work_inodes=2000000):
         # Keep real paths, permissions and symlinks; simulate two Linux block devices.
         real_stat = Path.stat
 
@@ -96,13 +97,91 @@ class StorageTests(unittest.TestCase):
             if path == self.mnt and change:
                 self.info.write_text(change)
             return SimpleNamespace(f_bavail=(available if path == self.mnt else 125*G)//4096,
-                                   f_frsize=4096, f_favail=2000000,
+                                   f_frsize=4096, f_favail=2000000 if path == self.mnt else work_inodes,
                                    f_flag=flags if path == self.mnt else 0)
 
         with (patch.object(swap, 'MNT', self.mnt), patch.object(swap, 'SYS_BLOCK', self.blocks),
               patch.object(Path, 'stat', inspect),
               patch('os.statvfs', side_effect=space)):
-            return swap.storage_samples(self.work, self.proc)
+            if diagnostic is None:
+                return swap.storage_samples(self.work, self.proc)
+            return swap.storage_samples(self.work, self.proc, diagnostic=diagnostic)
+
+    def test_candidate_reason(self):
+        def check(reason, **kwargs):
+            diagnostic = {}
+            work, other = self.probe(diagnostic=diagnostic, **kwargs)
+            if reason == 'eligible':
+                self.assertIsNotNone(other)
+                expected = dict(mnt_status=reason, mnt_free_bytes=12*G, mnt_free_inodes=2000000)
+            else:
+                self.assertIsNone(other)
+                expected = dict(mnt_status=reason)
+            self.assertEqual(swap.candidate_status(work, other, F, diagnostic), expected)
+            self.assertEqual(swap.candidate_status(work, other, 0, diagnostic), dict(mnt_status='not-needed'))
+
+        row = self.mnt_row
+        for entry, kwargs, reason in (
+                (row, {}, 'eligible'),  # /dev/root alias
+                ('', dict(device=2049), 'not-mounted'),
+                (row.replace(' / ', ' /sub '), {}, 'unsupported-mount'),
+                (row.replace('relatime', 'bind'), {}, 'unsupported-mount'),
+                (row.replace('rw,', 'ro,'), {}, 'unsupported-mount'),
+                (row, dict(flags=os.ST_RDONLY), 'unsupported-mount'),
+                (row, dict(available=-4096), 'probe-error'),
+                (row, dict(change=self.root_row+row.replace('55 ', '66 ')), 'identity-changed'),
+                (row, dict(change=self.root_row), 'identity-changed'),
+                (row, dict(change=self.root_row.replace('33 ', '41 ')+row), 'workspace-invalid'),
+                (row.replace('55 ', '33 '), {}, 'shared'),
+                (row.replace('8:17', '8:1'), dict(device=2049), 'unsupported-mount')):
+            with self.subTest(reason=reason, entry=entry):
+                self.info.write_text(self.root_row+entry)
+                check(reason, **kwargs)
+
+        for major, name in ((7, 'loop0'), (43, 'nbd0')):
+            self.block(f'{major}:0', name, 'disk')
+            self.info.write_text(self.root_row.replace('8:1', f'{major}:0')+row)
+            check('workspace-backing-unverified', work_device=os.makedev(major, 0))
+            self.info.write_text(self.root_row+row.replace('8:17', f'{major}:0').replace('sdb1', name))
+            check('mnt-backing-unverified', device=os.makedev(major, 0))
+
+        self.info.write_text(self.root_row+row)
+        for device, reason in (('8:1', 'workspace-backing-unverified'), ('8:17', 'mnt-backing-unverified')):
+            event = self.blocks/device/'uevent'
+            original = event.read_text()
+            event.write_text(original.replace('MAJOR=8', 'MAJOR=9'))
+            check(reason)
+            event.write_text(original)
+        self.mnt.rmdir()
+        self.mnt.symlink_to(self.work)
+        check('unsafe-parent')
+
+    def test_exhausted_workspace_preserves_verified_cleanup_identity(self):
+        diagnostic = {}
+        work, other = self.probe(work_inodes=0, diagnostic=diagnostic)
+        self.assertIsNotNone(other)
+        self.assertEqual(other['mount_id'], 55)
+        self.assertEqual(swap.candidate_status(work, other, F, diagnostic), dict(mnt_status='workspace-invalid'))
+        self.assertEqual(swap.choose_storage(work, other, F)['placement'], 'blocked')
+
+    def test_candidate_boundary_receipt(self):
+        size = swap.extra_file_bytes(3221221376, 4096)
+        self.assertEqual(size, 9663684608)
+        work, other = self.probe()
+        for available, inodes, reason in ((10737426431, 2, 'short-bytes'),
+                                          (10737426431, 0, 'short-inodes'),
+                                          (10737426432, 1, 'short-inodes'),
+                                          (10737426432, 2, 'eligible')):
+            with self.subTest(available=available, inodes=inodes):
+                candidate = dict(other, free_bytes=available, free_inodes=inodes)
+                self.assertEqual(swap.candidate_status(work, candidate, size, {}),
+                                 dict(mnt_status=reason, mnt_free_bytes=available, mnt_free_inodes=inodes))
+                self.assertEqual(swap.choose_storage(work, candidate, size)['placement'],
+                                 'separate' if reason == 'eligible' else 'workspace')
+        self.assertEqual(swap.candidate_status(work, other, 0, {}), dict(mnt_status='not-needed'))
+        for change in (dict(device=work['device']), dict(mount_id=work['mount_id'])):
+            self.assertEqual(swap.candidate_status(work, dict(other, **change), size, {}),
+                             dict(mnt_status='shared'))
 
     def test_linux_root_and_privileged_mnt_parent(self):
         work, candidate = self.probe()
@@ -240,7 +319,7 @@ class LifecycleTests(unittest.TestCase):
     def file(self):
         return self.directory/'swapfile'
 
-    def storage(self, root, *args):
+    def storage(self, root, *args, diagnostic=None):
         self.assertEqual(root, self.root)
         used = len(list(self.audit.iterdir()))
         if not self.separate:
@@ -248,6 +327,8 @@ class LifecycleTests(unittest.TestCase):
         work = dict(device=root.stat().st_dev, inode=root.stat().st_ino, mount_id=self.mount_id,
                     free_bytes=self.space, free_inodes=self.inodes-used)
         if not self.separate:
+            if diagnostic is not None:
+                diagnostic['mnt_status'] = 'not-mounted'
             return work, None
         # Simulate the workspace on a different disk from the real temporary file.
         return dict(work, device=work['device']+1), dict(
@@ -354,6 +435,27 @@ class LifecycleTests(unittest.TestCase):
             swap.activate(self.root, old)
         self.assertEqual(self.record('swap-plan')['gap_bytes'], 1)
         self.assertFalse(self.directory.exists())
+
+    def test_blocked_candidate_receipt_uses_planning_snapshot(self):
+        self.space = 110*G+self.size-1
+        with patch.object(swap, 'storage_samples', side_effect=self.storage) as samples:
+            self.assertNotEqual(self.cli(), 0)
+        self.assertEqual(samples.call_count, 1)
+        plan = self.record('swap-plan')
+        self.assertEqual((plan['placement'], plan['mnt_status']), ('blocked', 'not-mounted'))
+        self.assertNotIn('mnt_free_bytes', plan)
+        self.assertNotIn('mnt_free_inodes', plan)
+        self.assertEqual(self.ops, ['authorize'])
+
+    def test_changed_but_viable_plan_is_rejected(self):
+        old = self.plan()
+        self.separate = True
+        with self.assertRaises(ValueError):
+            swap.activate(self.root, old)
+        plan = self.record('swap-plan')
+        self.assertEqual((plan['placement'], plan['mnt_status']), ('separate', 'eligible'))
+        self.assertEqual((plan['mnt_free_bytes'], plan['mnt_free_inodes']), (self.size+G, self.inodes))
+        self.assertEqual(self.ops, ['authorize'])
 
     def test_mount_changed_before_creation(self):
         initial = self.storage(self.root)
@@ -587,7 +689,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.file.is_symlink())
 
     def test_budget_lost_after_directory_creation(self):
-        def changing(root, *args):
+        def changing(root, *args, diagnostic=None):
             if self.directory.exists():
                 self.inodes = 1000004
             return self.storage(root)
@@ -673,7 +775,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotEqual(self.cli('cleanup'),0)
 
     def test_separate_volume_verification_gap(self):
-        def changed(root,*args):
+        def changed(root,*args,diagnostic=None):
             work,other = self.storage(root)
             if 'swapon' in self.ops:
                 other['free_bytes'] = G-41
@@ -715,7 +817,7 @@ class LifecycleTests(unittest.TestCase):
         if separate:
             self.enterContext(self.root_owned_parent())
         self.space = 110*G+(0 if separate else self.size)
-        def changed(root,*args):
+        def changed(root,*args,diagnostic=None):
             work,other = self.storage(root)
             if (self.audit/'swap-state.json').exists() and (not after_directory or self.directory.exists()):
                 volume = other if separate else work
@@ -776,7 +878,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_unavailable_preallocation_volume(self):
         self.separate = True
-        def missing(root,*args):
+        def missing(root,*args,diagnostic=None):
             work,other = self.storage(root)
             return work,None if (self.audit/'swap-state.json').exists() else other
         with patch.object(swap,'storage_samples',side_effect=missing):
@@ -799,7 +901,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.file.exists())
 
     def test_separate_workspace_and_volume_reserves_before_file(self):
-        def changed(root,*args):
+        def changed(root,*args,diagnostic=None):
             work,other = self.storage(root)
             if 'chown' in self.ops:
                 work.update(free_bytes=110*G-3,free_inodes=1000000)
