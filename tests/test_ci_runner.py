@@ -241,6 +241,29 @@ class ExtraReclaimTests(unittest.TestCase):
         self.assertIsNone(runner._extra_identity(self.root, Path('/opt/foreign')))
         self.assertFalse(self.probes)
 
+    def test_extra_rejects_ancestor_bind_before_probe_and_removal(self):
+        root_mount = self.info.read_text()
+        redirected = root_mount+'42 33 8:1 /unrelated /opt/google rw - ext4 /dev/root rw\n'
+        chrome = Path('/opt/google/chrome')
+        del self.entries[self.first]
+        self.install(chrome)
+
+        def bind_after_probe(argv, **kwargs):
+            result = self.du(argv, **kwargs)
+            self.info.write_text(redirected)
+            return result
+
+        for late in (False, True):
+            with self.subTest(late=late), patch('subprocess.run', side_effect=bind_after_probe):
+                self.info.write_text(root_mount if late else redirected)
+                self.probes.clear()
+                self.removed.clear()
+                self.gains = [0]
+                result = self.reclaim()
+                self.assertEqual(self.removed, [])
+                self.assertEqual(self.probes, [str(chrome)] if late else [])
+                self.assertEqual(next(i for i in result['items'] if i['id']=='chrome')['status'], 'skipped')
+
     def test_extra_rechecks_after_pending_receipt(self):
         publish = runner.swap._write
         def changed(path, data, **kwargs):
@@ -283,6 +306,34 @@ class ExtraReclaimTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE', str(result))
                 self.assertEqual(result['items'][0]['status'], 'skipped' if case in ('expired','enough') else 'unmeasured')
         self.assertFalse(self.removed)
+
+    def test_extra_external_closure_after_skipped_or_unmeasured(self):
+        self.install(Path(self.paths[1]))
+        identity = runner._extra_identity
+
+        def check(root, path):
+            if path == self.first and status == 'skipped':
+                self.work['free_bytes'] = self.needed
+                return None
+            return identity(root, path)
+
+        def probe(argv, **kwargs):
+            result = self.du(argv, **kwargs)
+            if argv[-1] == str(self.first):
+                self.work['free_bytes'] = self.needed
+                result.returncode = 1
+            return result
+
+        for status in ('skipped', 'unmeasured'):
+            with (self.subTest(status=status), patch.object(runner, '_extra_identity', side_effect=check),
+                  patch('subprocess.run', side_effect=probe)):
+                self.work['free_bytes'] = self.start
+                self.probes.clear()
+                result = self.reclaim()
+                self.assertEqual(self.probes, [] if status == 'skipped' else [str(self.first)])
+                self.assertEqual(self.removed, [])
+                self.assertEqual((result['before_bytes'], result['after_bytes']), (self.start, self.needed))
+                self.assertEqual([(i['id'], i['status']) for i in result['items']], [('az-modules', status)])
 
     def test_extra_deadline_limits_next_probe(self):
         for path in self.paths[1:3]:

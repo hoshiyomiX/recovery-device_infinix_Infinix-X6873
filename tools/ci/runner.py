@@ -268,6 +268,9 @@ def _extra_identity(root, path):
         return None
     try:
         mounts = [m.target for m in swap._mounts(swap.PROC/'self/mountinfo')]
+        # A same-device bind can redirect the tree without changing its inode.
+        if any(m != Path('/') and m in path.parents for m in mounts):
+            return None
         if not mounts or not safe_tree(root, path, mounts):
             return None
         for entry in (*reversed(path.parents), path):
@@ -351,8 +354,8 @@ def reclaim_extra(root: Path) -> dict:
         remaining = deadline-time.monotonic()
         if identity is not None and remaining > 0:
             item.update(status='unmeasured', estimated_bytes=_estimate(path, remaining))
+        sample = allocation_sample(root)
         if item['estimated_bytes'] is not None:
-            sample = allocation_sample(root)
             item.update(status='skipped', before_bytes=sample['free_bytes'])
             if _disk_only(sample) and time.monotonic() < deadline:
                 sample = _remove_extra(root, path, identity, deadline, receipt, record)
